@@ -1,13 +1,19 @@
-"""完整教学示例：用 emcee 和 nested sampling 比较两个 GP 假设。
+"""GP、MCMC 和 Bayes factor 的完整中文教学示例。
 
 在 BurstQPO 项目根目录运行：
 
     python examples/gp_mcmc_tutorial.py
 
-H0 为 FRED + 背景 + 红噪声，H1 在 H0 上增加 QPO 核。示例先用
-``emcee`` 检查 H1 后验，再分别用 nested sampling 计算 H0/H1 的
-evidence 和 Bayes factor。这里使用短链和较小的 ``nlive`` 只为让示例
-快速运行，不用于判断统计收敛或宣称 QPO 检测。
+这个示例故意把两种推断任务分开：
+
+1. H1 的 ``run_mcmc`` 使用 emcee，得到参数后验和 QPO 重建；
+2. H0/H1 的 ``compare_gp`` 使用 dynesty nested sampling，
+   得到 evidence 和 ``BF10``。
+
+``BF10`` 的计算不会偷偷调用 emcee。两种方法都会反复调用 GP 对数似然，
+但它们的采样目标不同，因此一个方法的结果不能替代另一个方法的结果。
+示例使用短链和较小的 ``nlive``，只用于展示调用顺序和文件保存方式，
+不用于统计收敛判断或宣称 QPO 检测。
 """
 
 from __future__ import annotations
@@ -16,200 +22,101 @@ import json
 import sys
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 
-# 让示例可以直接从源码目录运行。安装 burstqpo 后可以去掉这两行。
+# 允许从源码目录直接运行；安装 burstqpo 后也不会影响导入。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from burstqpo.bayesian.evidence import bayes_factor, calculate_log_evidence
-from burstqpo.bayesian.gp import add_kernels, k_qpo, k_red_noise
-from burstqpo.bayesian.likelihood import gp_log_likelihood
-from burstqpo.bayesian.prior import set_prior
-from burstqpo.mcmc import MCMCResult, run_mcmc
+from burstqpo.bayesian import gp_compare, gp_fit, set_prior
+from burstqpo.kernels import qpo_kernels, red_noise_kernels, sum_kernels
 from burstqpo.mean_model import add_mean_models, constant_background, fred
+from burstqpo.mcmc import MCMCResult
 
 
 PARAMETER_NAMES = (
-    "amplitude",
-    "t_max",
-    "sigma_rise",
-    "sigma_decay",
-    "nu",
-    "background",
-    "log_a_red",
-    "log_c_red",
-    "log_a_qpo",
-    "log_c_qpo",
+    "amplitude", "t_max", "sigma_rise", "sigma_decay", "nu",
+    "background", "log_a_red", "log_c_red", "log_a_qpo", "log_c_qpo",
     "log_f_qpo",
 )
-
 H0_PARAMETER_NAMES = PARAMETER_NAMES[:8]
+
+# 先验顺序必须与参数向量顺序完全一致。H1 的前三个 QPO 参数是
+# log(振幅)、log(衰减率)、log(频率)。
+H0_PRIOR_SPECS = (
+    ("uniform", 0.1, 8.0), ("uniform", -0.2, 0.2),
+    ("uniform", 0.03, 0.4), ("uniform", 0.05, 0.8),
+    ("uniform", 0.5, 4.0), ("uniform", 0.1, 3.0),
+    ("uniform", np.log(1e-4), np.log(2.0)),
+    ("uniform", np.log(0.1), np.log(20.0)),
+)
+H1_PRIOR_SPECS = H0_PRIOR_SPECS + (
+    ("uniform", np.log(1e-4), np.log(2.0)),
+    ("uniform", np.log(0.1), np.log(5.0)),
+    ("uniform", np.log(8.0), np.log(20.0)),
+)
 
 
 def _build_problem():
-    """Build one deterministic synthetic data set and both GP hypotheses."""
+    """构造一次确定性的合成数据，并返回 H0/H1 共用的模型组件。"""
     rng = np.random.default_rng(20260826)
     time = np.linspace(-0.4, 0.6, 20)
     errors = np.full(time.size, 0.12)
 
+    # 均值是 FRED 脉冲加常数背景；协方差是红噪声，可选地加 QPO 核。
     mean_function = add_mean_models(
         fred(parameter_indices=(0, 1, 2, 3, 4)),
         constant_background(parameter_index=5),
     )
-    red_kernel = k_red_noise(parameter_indices=(6, 7))
-    qpo_kernel = k_qpo(parameter_indices=(8, 9, 10))
+    red_kernel = red_noise_kernels(parameter_indices=(6, 7))
+    qpo_kernel = qpo_kernels(parameter_indices=(8, 9, 10))
     kernel_h0 = red_kernel
-    kernel_h1 = add_kernels(red_kernel, qpo_kernel)
+    kernel_h1 = sum_kernels(red_kernel, qpo_kernel)
 
+    # 用 H1 的一组参数生成数据；真实分析中这里应替换成观测数据。
     initial_h1 = np.array([
         3.0, 0.0, 0.12, 0.25, 2.0, 1.0,
-        np.log(0.08), np.log(3.0),
-        np.log(0.03), np.log(2.0), np.log(8.0),
+        np.log(0.08), np.log(3.0), np.log(0.03), np.log(2.0), np.log(8.0),
     ])
     covariance_h1 = kernel_h1(time, initial_h1) + np.diag(errors**2)
-    counts = rng.multivariate_normal(
-        mean_function(time, initial_h1), covariance_h1
-    )
-
+    counts = rng.multivariate_normal(mean_function(time, initial_h1), covariance_h1)
     return {
-        "time": time,
-        "counts": counts,
-        "errors": errors,
-        "mean_function": mean_function,
-        "red_kernel": red_kernel,
-        "qpo_kernel": qpo_kernel,
-        "kernel_h0": kernel_h0,
-        "kernel_h1": kernel_h1,
+        "time": time, "counts": counts, "errors": errors,
+        "mean_function": mean_function, "qpo_kernel": qpo_kernel,
+        "kernel_h0": kernel_h0, "kernel_h1": kernel_h1,
         "initial_h1": initial_h1,
     }
 
 
-def _prior_specs_h0():
-    """Normalized H0 prior in H0_PARAMETER_NAMES order."""
-    return [
-        ("uniform", 0.1, 8.0),
-        ("uniform", -0.2, 0.2),
-        ("uniform", 0.03, 0.4),
-        ("uniform", 0.05, 0.8),
-        ("uniform", 0.5, 4.0),
-        ("uniform", 0.1, 3.0),
-        ("uniform", np.log(1e-4), np.log(2.0)),
-        ("uniform", np.log(0.1), np.log(20.0)),
-    ]
+def run_tutorial(output_dir=None, problem=None):
+    """运行 H1 MCMC 教程，保存后验、元数据、角图和 QPO 重建。
 
-
-def _prior_specs_h1():
-    """Normalized H1 prior in PARAMETER_NAMES order.
-
-    The QPO ranges satisfy ``c_qpo < f_qpo`` for every prior draw, so no
-    additional non-normalized rejection constraint is needed here.
-    """
-    return _prior_specs_h0() + [
-        ("uniform", np.log(1e-4), np.log(2.0)),
-        ("uniform", np.log(0.1), np.log(5.0)),
-        ("uniform", np.log(8.0), np.log(20.0)),
-    ]
-
-
-def run_nested_hypothesis_comparison(output_dir=None):
-    """Compute H0/H1 nested evidences and their Bayes factor.
-
-    This is intentionally a separate function so users can reuse the exact
-    H0/H1 comparison with their own data and model functions.
-    """
-    problem = _build_problem()
-    if output_dir is None:
-        output_dir = Path(__file__).resolve().parent / "gp_mcmc_output"
-    output_dir = Path(output_dir).resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    prior_h0 = set_prior(_prior_specs_h0())
-    prior_h1 = set_prior(_prior_specs_h1())
-    time = problem["time"]
-    counts = problem["counts"]
-    errors = problem["errors"]
-
-    # H0: no QPO covariance component.
-    logz_h0, logzerr_h0, nested_h0 = calculate_log_evidence(
-        time, counts, errors, gp_log_likelihood,
-        {"mean_function": problem["mean_function"],
-         "kernel_function": problem["kernel_h0"]},
-        prior_h0.prior_transform,
-        ndim=len(H0_PARAMETER_NAMES),
-        nlive=60,
-        dlogz=0.5,
-        seed=20260826,
-    )
-
-    # H1: same mean/red-noise prior and data, plus the QPO kernel.
-    logz_h1, logzerr_h1, nested_h1 = calculate_log_evidence(
-        time, counts, errors, gp_log_likelihood,
-        {"mean_function": problem["mean_function"],
-         "kernel_function": problem["kernel_h1"]},
-        prior_h1.prior_transform,
-        ndim=len(PARAMETER_NAMES),
-        nlive=60,
-        dlogz=0.5,
-        seed=20260827,
-    )
-
-    log_bf10 = logz_h1 - logz_h0
-    log_bf10_error = float(np.hypot(logzerr_h0, logzerr_h1))
-    bf10 = bayes_factor(logz_h1, logz_h0, log_input=True)
-    comparison = {
-        "H0": {"logZ": logz_h0, "logZ_error": logzerr_h0},
-        "H1": {"logZ": logz_h1, "logZ_error": logzerr_h1},
-        "logBF10": log_bf10,
-        "logBF10_error": log_bf10_error,
-        "BF10": bf10,
-        "n_live": 60,
-        "dlogz": 0.5,
-        "parameter_names_H0": list(H0_PARAMETER_NAMES),
-        "parameter_names_H1": list(PARAMETER_NAMES),
-    }
-    comparison_path = output_dir / "fred_red_noise_vs_qpo_evidence.json"
-    comparison_path.write_text(
-        json.dumps(comparison, indent=2), encoding="utf-8"
-    )
-    print("Nested evidence comparison saved to:", comparison_path)
-    print("logZ(H0) =", logz_h0, "+/-", logzerr_h0)
-    print("logZ(H1) =", logz_h1, "+/-", logzerr_h1)
-    print("logBF10  =", log_bf10, "+/-", log_bf10_error)
-    print("BF10     =", bf10)
-    return comparison, nested_h0, nested_h1
-
-
-def run_tutorial(output_dir=None):
-    """运行教学短链，保存并重新读取后验结果。
+    ``run_mcmc`` 在这里才真正启动 emcee。GP 不是一个需要单独保存的
+    “运行结果”，而是每次计算 likelihood 时被调用的均值/协方差模型。
 
     Parameters
     ----------
     output_dir : path-like or None
-        输出目录。默认使用 ``examples/gp_mcmc_output``。
+        输出目录；默认是 ``examples/gp_mcmc_output``。
+    problem : dict or None
+        ``_build_problem`` 返回的模型和数据。留空时自动构造一次。
 
     Returns
     -------
     tuple
-        ``(result, restored, posterior_path)``。
+        ``(result, restored, posterior_path)``，分别是内存中的结果、
+        从 NPZ 重新读取的结果和后验文件路径。
     """
-    problem = _build_problem()
-    time = problem["time"]
-    counts = problem["counts"]
-    errors = problem["errors"]
+    # 第 1 步：准备数据、H1 模型和 H1 先验。
+    problem = _build_problem() if problem is None else problem
+    time, counts, errors = problem["time"], problem["counts"], problem["errors"]
     mean_function = problem["mean_function"]
-    qpo_kernel = problem["qpo_kernel"]
     kernel_function = problem["kernel_h1"]
-    initial = problem["initial_h1"]
-    start_scale = np.array([
-        0.05, 0.005, 0.005, 0.008, 0.03, 0.03,
-        0.03, 0.03, 0.03, 0.03, 0.02,
-    ])
+    qpo_kernel = problem["qpo_kernel"]
+    prior = set_prior(H1_PRIOR_SPECS)
 
-    prior = set_prior(_prior_specs_h1())
-
-    if output_dir is None:
-        output_dir = Path(__file__).resolve().parent / "gp_mcmc_output"
-    output_dir = Path(output_dir).resolve()
+    output_dir = (Path(__file__).resolve().parent / "gp_mcmc_output"
+                  if output_dir is None else Path(output_dir)).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     posterior_path = output_dir / "fred_red_noise_qpo_posterior.npz"
     corner_path = output_dir / "fred_red_noise_qpo_corner.png"
@@ -217,90 +124,143 @@ def run_tutorial(output_dir=None):
     metadata_txt_path = output_dir / "fred_red_noise_qpo_metadata.txt"
     qpo_path = output_dir / "fred_red_noise_qpo_reconstruction.npz"
 
-    result = run_mcmc(
-        time=time,
-        counts=counts,
-        errors=errors,
-        prior=prior,
-        mcmc_config={
-            "initial": initial,
-            "start_scale": start_scale,
+    # 第 2 步：只对 H1 做一次 emcee MCMC，获得参数后验样本。
+    # 这一步不是 evidence，也不会产生 BF10。
+    result = gp_fit(
+        time=time, counts=counts, errors=errors, prior=prior,
+        sampler="mcmc", backend="dense", sampler_config={
+            "initial": problem["initial_h1"],
+            "start_scale": np.array([
+                0.05, 0.005, 0.005, 0.008, 0.03, 0.03,
+                0.03, 0.03, 0.03, 0.03, 0.02,
+            ]),
             "parameter_names": PARAMETER_NAMES,
-            "n_walkers": 24,
-            "n_steps": 40,
-            "burn_in": 10,
-            "thin": 2,
+            "n_walkers": 24, "n_steps": 40, "burn_in": 10, "thin": 2,
         },
-        likelihood_function=gp_log_likelihood,
-        model_group={
-            "mean_function": mean_function,
-            "kernel_function": kernel_function,
-        },
-        output_path=posterior_path,
-        seed=20260826,
+        mean_function=mean_function, kernel_function=kernel_function,
+        output_path=posterior_path, seed=20260826,
         model_id="fred_red_noise_qpo",
         metadata={"purpose": "GP-MCMC tutorial short chain"},
     )
+    print("[1/2] H1 MCMC 后验已保存：", posterior_path)
 
+    # 第 3 步：验证磁盘文件可恢复；NPZ 包含样本、数据、模型元数据和诊断量。
     restored = MCMCResult.load_npz(posterior_path)
-    np.testing.assert_allclose(restored.posterior, result.posterior)
+    np.testing.assert_allclose(restored.posterior_samples, result.posterior_samples)
     np.testing.assert_allclose(restored.log_probability, result.log_probability)
     if restored.parameter_names != PARAMETER_NAMES:
         raise RuntimeError("保存并读取后，参数名称发生了变化")
+    print("频率后验（中位数、下/上 1σ）：", restored.posterior.frequency)
 
-    # 1. 后验统计量：均值、中心 68% 区间、MAP 和链中最大似然样本。
-    posterior_means = restored.posterior_means
-    posterior_1sigma = restored.posterior_1sigma
-    map_parameters = restored.maximum_a_posteriori_parameters
-    mle_parameters = restored.maximum_likelihood_parameters
-    result_summary = restored.summary()
-    qpo_summary = restored.qpo_summary()
-
-    print("Posterior saved to:", posterior_path)
-    print("Posterior means:", posterior_means)
-    print("Posterior 1-sigma:", posterior_1sigma)
-    print("MAP log posterior:", restored.maximum_log_posterior)
-    print("MLE log likelihood:", restored.maximum_log_likelihood)
-    print("MAP parameters:", map_parameters)
-    print("MLE parameters:", mle_parameters)
-    print("QPO summary:", qpo_summary)
-    print("AIC/BIC:", restored.aic, restored.bic)
-
-    # 2. 保存可读元数据，并绘制所有参数的后验角图。
+    # 第 4 步：导出人类可读诊断和角图。
     restored.save_metadata_json(metadata_json_path)
     restored.save_metadata_txt(metadata_txt_path)
     restored.plot_corner(save_path=corner_path)
 
-    # 3. 从每个（抽取的）后验参数条件化潜在 QPO GP 分量。
-    #    mean 是 QPO 后验均值，std 是包含参数不确定性的总标准差。
-    qpo_curve = restored.predict_qpo(
-        time=time,
-        counts=counts,
-        errors=errors,
-        mean_function=mean_function,
-        kernel_function=kernel_function,
+    # 第 5 步：用后验样本逐次条件化 QPO 核，得到潜在 QPO 曲线及不确定度。
+    qpo_curve = restored.gp_predict_qpo(
+        time=time, counts=counts, errors=errors,
+        mean_function=mean_function, kernel_function=kernel_function,
         qpo_kernel=qpo_kernel,
         prediction_time=np.linspace(time.min(), time.max(), 200),
-        max_samples=64,
-        random_state=20260826,
+        max_samples=64, random_state=20260826,
     )
     np.savez_compressed(
-        qpo_path,
-        time=qpo_curve["time"],
-        mean=qpo_curve["mean"],
-        std=qpo_curve["std"],
-        covariance=qpo_curve["covariance"],
+        qpo_path, time=qpo_curve.time, mean=qpo_curve.mean,
+        std=qpo_curve.std, covariance=qpo_curve.covariance,
     )
-    print("Corner plot saved to:", corner_path)
-    print("Metadata JSON saved to:", metadata_json_path)
-    print("Metadata TXT saved to:", metadata_txt_path)
-    print("Latent QPO reconstruction saved to:", qpo_path)
+    print("角图、元数据和 QPO 重建分别保存到：")
+    print("  ", corner_path)
+    print("  ", metadata_json_path)
+    print("  ", metadata_txt_path)
+    print("  ", qpo_path)
     return result, restored, posterior_path
 
 
+def run_nested_hypothesis_comparison(output_dir=None, problem=None):
+    """用 nested sampling 比较 H0/H1，并保存 evidence、误差和 BF10。
+
+    这里调用的是 dynesty，不是 emcee。nested sampler 会在 H0、H1 的
+    先验空间中分别积分 likelihood，因此必须各跑一次；H1 MCMC 后验
+    不能直接拿来替代 H1 evidence。
+    """
+    # 第 1 步：准备与 MCMC 完全相同的数据和均值模型，但分别定义 H0/H1 核。
+    problem = _build_problem() if problem is None else problem
+    output_dir = (Path(__file__).resolve().parent / "gp_mcmc_output"
+                  if output_dir is None else Path(output_dir)).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    time, counts, errors = problem["time"], problem["counts"], problem["errors"]
+    # 第 2 步：compare_gp 内部独立运行 H0/H1 两次 nested sampling。
+    # 它不是第三种采样器，而是把两个 fit_gp 调用和 BF10 计算集中起来。
+    comparison = gp_compare(
+        time, counts, errors,
+        set_prior(H0_PRIOR_SPECS), set_prior(H1_PRIOR_SPECS),
+        problem["mean_function"], problem["kernel_h0"], problem["kernel_h1"],
+        backend="dense",
+        nested_config={"nlive": 60, "dlogz": 0.5},
+        output_dir=output_dir,
+        seed=20260826,
+        parameter_names_h0=H0_PARAMETER_NAMES,
+        parameter_names_h1=PARAMETER_NAMES,
+        progress=False,
+    )
+    nested_h0, nested_h1 = comparison.h0, comparison.h1
+    logz_h0, logz_h1 = nested_h0.log_evidence, nested_h1.log_evidence
+    logzerr_h0 = nested_h0.log_evidence_error
+    logzerr_h1 = nested_h1.log_evidence_error
+    comparison_path = output_dir / "fred_red_noise_vs_qpo_evidence.json"
+    summary = {
+        "logz_h0": comparison.logz_h0,
+        "logz_h1": comparison.logz_h1,
+        "logzerr_h0": comparison.logzerr_h0,
+        "logzerr_h1": comparison.logzerr_h1,
+        "log_bf10": comparison.log_bf10,
+        "log_bf10_error": comparison.log_bf10_error,
+        "bf10": comparison.bf10,
+    }
+    summary.update({
+        "H0": {"logZ": logz_h0, "logZ_error": logzerr_h0},
+        "H1": {"logZ": logz_h1, "logZ_error": logzerr_h1},
+        "n_live": 60, "dlogz": 0.5,
+        "parameter_names_H0": list(H0_PARAMETER_NAMES),
+        "parameter_names_H1": list(PARAMETER_NAMES),
+    })
+    comparison_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
+    # dynesty 的完整数组另存为 NPZ；JSON 只保存摘要，不是完整 nested 结果。
+    nested_paths = []
+    for label, nested in (("h0", nested_h0), ("h1", nested_h1)):
+        path = output_dir / f"fred_red_noise_{label}_nested_result.npz"
+        nested.save_npz(path)
+        nested_paths.append(path)
+
+    print("[2/2] Nested evidence 已保存：", comparison_path)
+    print("H0: logZ =", logz_h0, "+/-", logzerr_h0)
+    print("H1: logZ =", logz_h1, "+/-", logzerr_h1)
+    print("BF10 =", comparison.bf10, "（logBF10 =", comparison.log_bf10,
+          "+/-", comparison.log_bf10_error, ")")
+    print("H1 frequency posterior =", nested_h1.posterior.frequency)
+    print("Nested 完整数组：", nested_paths[0], "和", nested_paths[1])
+    # 也保存属性式比较对象提供的全部 GP 图。
+    plot_outputs = (
+        (comparison.plot_h0, "comparison_h0_map.png", {"estimate": "map"}),
+        (comparison.plot_h1, "comparison_h1_map.png", {"estimate": "map"}),
+        (comparison.plot_h0h1, "comparison_h0_h1_median.png", {"estimate": "median"}),
+        (comparison.plot_h0_corner, "comparison_h0_corner.png", {}),
+        (comparison.plot_h1_corner, "comparison_h1_corner.png", {}),
+    )
+    for plotter, filename, options in plot_outputs:
+        figure, _ = plotter(save_path=output_dir / filename, **options)
+        plt.close(figure)
+    return comparison, nested_h0, nested_h1
+
+
 def main():
-    run_tutorial()
-    run_nested_hypothesis_comparison()
+    # 同一份数据只构造一次；MCMC 和 nested sampling 仍是两个独立推断阶段。
+    problem = _build_problem()
+    output_dir = Path(__file__).resolve().parent / "gp_mcmc_output"
+    run_tutorial(output_dir, problem)
+    run_nested_hypothesis_comparison(output_dir, problem)
 
 
 if __name__ == "__main__":

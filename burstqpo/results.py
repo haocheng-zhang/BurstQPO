@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 
 import numpy as np
+
+from .references import ReferenceMixin
 
 
 def _output_path(path, suffix):
@@ -20,6 +23,30 @@ def _output_path(path, suffix):
 
 def _scalar(data, name, default):
     return data[name].item() if name in data.files else default
+
+
+def _show_progress(label, index, total, enabled):
+    """Print a small dependency-free progress bar for long posterior loops."""
+    if not enabled:
+        return
+    interval = max(1, total // 20)
+    if index + 1 != total and (index + 1) % interval:
+        return
+    percent = 100.0 * (index + 1) / total
+    print(f"\r[{label}] {percent:5.1f}%", end="", flush=True)
+    if index + 1 == total:
+        print()
+
+
+def _posterior_indices(n_samples, max_samples, random_state):
+    if max_samples is None or n_samples <= int(max_samples):
+        return np.arange(n_samples)
+    max_samples = int(max_samples)
+    if max_samples <= 0:
+        raise ValueError("max_samples must be positive or None")
+    return np.random.default_rng(random_state).choice(
+        n_samples, max_samples, replace=False,
+    )
 
 
 def _json_safe(value):
@@ -39,8 +66,92 @@ def _json_safe(value):
     return str(value)
 
 
+class ResultNamespace(SimpleNamespace):
+    """Named summary fields; QPO fields remain visible to static IDE completion."""
+
+    amplitude: object
+    decay_rate: object
+    frequency: object
+    period: object
+    damping_time: object
+    coherence_cycles: object
+    quality_factor: object
+    time: object
+    mean: object
+    std: object
+    covariance: object
+    sample_indices: object
+
+
+def _namespace(values):
+    return ResultNamespace(**values)
+
+
+def _central_interval(values):
+    low, median, high = np.quantile(values, [0.158655, 0.5, 0.841345])
+    return (float(median), float(low - median), float(high - median))
+
+
+def _qpo_indices(metadata, qpo_index, ndim):
+    terms = []
+
+    def collect(value):
+        if isinstance(value, dict):
+            if value.get("name") == "qpo":
+                terms.append(value)
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                collect(item)
+
+    collect(metadata.get("kernel_function", {}))
+    if not terms:
+        return None
+    try:
+        indices = tuple(int(index) for index in terms[qpo_index]["parameter_indices"])
+    except (IndexError, KeyError, TypeError) as exc:
+        raise ValueError("invalid QPO kernel metadata") from exc
+    if len(indices) != 3 or min(indices) < 0 or max(indices) >= ndim:
+        raise ValueError("invalid QPO parameter indices in result metadata")
+    return indices
+
+
+def _qpo_values(samples, metadata, qpo_index, ndim):
+    indices = _qpo_indices(metadata, qpo_index, ndim)
+    if indices is None:
+        return {}
+    log_a, log_c, log_f = np.asarray(samples)[..., indices].T
+    amplitude, decay_rate, frequency = np.exp(log_a), np.exp(log_c), np.exp(log_f)
+    return {
+        "amplitude": amplitude,
+        "decay_rate": decay_rate,
+        "frequency": frequency,
+        "period": 1.0 / frequency,
+        "damping_time": 1.0 / decay_rate,
+        "coherence_cycles": frequency / decay_rate,
+        "quality_factor": np.pi * frequency / decay_rate,
+    }
+
+
+def _point_namespace(sample, names, model_metadata):
+    values = {name: float(value) for name, value in zip(names, sample)}
+    # Keep sampled parameter names authoritative.  A mean model can itself
+    # have a parameter called ``amplitude`` (for example FRED), while the
+    # derived QPO summary also uses that physical word.  Updating the mapping
+    # blindly used to overwrite the FRED amplitude with the QPO amplitude,
+    # making H1 GP plots evaluate the trend with the wrong peak height.
+    for name, value in _qpo_values(
+        np.asarray(sample)[None, :], model_metadata, 0, len(sample)
+    ).items():
+        derived_name = name if name not in values else f"qpo_{name}"
+        values[derived_name] = float(np.asarray(value).reshape(-1)[0])
+    return _namespace(values)
+
+
 @dataclass(frozen=True)
-class WWZResult:
+class WWZResult(ReferenceMixin):
+    _reference_keys = ("foster1996",)
     tau: np.ndarray
     frequency: np.ndarray
     power: np.ndarray
@@ -72,7 +183,11 @@ class WWZResult:
     def z_projection(self): return self.project()
     def project(self, *, use_coi=True):
         from .algorithms.wwz import project_wwz
-        return project_wwz(self.power, self.tau, self.frequency, self._c, use_coi=use_coi)
+        bounds = (self.time[0], self.time[-1]) if self.time.size else None
+        return project_wwz(
+            self.power, self.tau, self.frequency, self._c,
+            use_coi=use_coi, time_bounds=bounds,
+        )
     def find_peaks(self, *, use_coi=True, **kwargs):
         from .algorithms.wwz import find_wwz_peaks
         return find_wwz_peaks(self, use_coi=use_coi, **kwargs)
@@ -121,7 +236,140 @@ WWZResults = WWZResult
 
 
 @dataclass(frozen=True)
-class LombScargleResult:
+class HHTResult(ReferenceMixin):
+    """Hilbert-Huang decomposition and instantaneous-frequency result."""
+
+    time: np.ndarray
+    values: np.ndarray
+    imfs: np.ndarray
+    residual: np.ndarray
+    instantaneous_amplitude: np.ndarray
+    instantaneous_frequency: np.ndarray
+    frequency: np.ndarray
+    hilbert_spectrum: np.ndarray
+    marginal_spectrum: np.ndarray
+    method: str = "emd"
+    decomposition: str = "emd"
+    time_unit: str = "unknown"
+    frequency_unit: str = "1/time"
+    frequency_min: float = np.nan
+    frequency_max: float = np.nan
+    frequency_step: float = np.nan
+    orthogonality: float = np.nan
+    pairwise_orthogonality: np.ndarray = field(default_factory=lambda: np.asarray([], dtype=float))
+    noise_amplitudes: np.ndarray = field(default_factory=lambda: np.asarray([], dtype=float))
+    ensemble_size: int = 0
+
+    @property
+    def reference_keys(self):
+        return ("huang1998", "yan2024") if self.method == "phht" else ("huang1998",)
+
+    @property
+    def n_imfs(self):
+        return int(self.imfs.shape[0])
+
+    @property
+    def amplitude(self):
+        """Compatibility alias for instantaneous amplitude."""
+        return self.instantaneous_amplitude
+
+    @property
+    def instantaneous_freq(self):
+        """Compatibility alias for instantaneous frequency."""
+        return self.instantaneous_frequency
+
+    @property
+    def spectrum(self):
+        """Compatibility alias for the binned Hilbert spectrum."""
+        return self.hilbert_spectrum
+
+    def plot_hht(self, **kwargs):
+        """Plot the signal, IMF components, and Hilbert spectrum."""
+        from .visualization import plot_hht
+        return plot_hht(self, **kwargs)
+
+    @property
+    def metadata(self):
+        return {
+            "method": self.method,
+            "decomposition": self.decomposition,
+            "time_unit": self.time_unit,
+            "frequency_unit": self.frequency_unit,
+            "frequency_min": self.frequency_min,
+            "frequency_max": self.frequency_max,
+            "frequency_step": self.frequency_step,
+            "orthogonality": self.orthogonality,
+            "ensemble_size": self.ensemble_size,
+            "n_imfs": self.n_imfs,
+            "n_observations": int(self.time.size),
+        }
+
+    def save_npz(self, path):
+        output = _output_path(path, ".npz")
+        np.savez_compressed(
+            output,
+            time=self.time,
+            values=self.values,
+            imfs=self.imfs,
+            residual=self.residual,
+            instantaneous_amplitude=self.instantaneous_amplitude,
+            instantaneous_frequency=self.instantaneous_frequency,
+            frequency=self.frequency,
+            hilbert_spectrum=self.hilbert_spectrum,
+            marginal_spectrum=self.marginal_spectrum,
+            method=self.method,
+            decomposition=self.decomposition,
+            time_unit=self.time_unit,
+            frequency_unit=self.frequency_unit,
+            frequency_min=self.frequency_min,
+            frequency_max=self.frequency_max,
+            frequency_step=self.frequency_step,
+            orthogonality=self.orthogonality,
+            pairwise_orthogonality=self.pairwise_orthogonality,
+            noise_amplitudes=self.noise_amplitudes,
+            ensemble_size=self.ensemble_size,
+        )
+        return output
+
+    @classmethod
+    def load_npz(cls, path):
+        with np.load(Path(path), allow_pickle=False) as data:
+            required = {
+                "time", "values", "imfs", "residual",
+                "instantaneous_amplitude", "instantaneous_frequency",
+                "frequency", "hilbert_spectrum", "marginal_spectrum",
+            }
+            missing = required.difference(data.files)
+            if missing:
+                raise ValueError(f"NPZ file is missing HHT fields: {sorted(missing)}")
+            return cls(
+                np.asarray(data["time"], float), np.asarray(data["values"], float),
+                np.asarray(data["imfs"], float), np.asarray(data["residual"], float),
+                np.asarray(data["instantaneous_amplitude"], float),
+                np.asarray(data["instantaneous_frequency"], float),
+                np.asarray(data["frequency"], float), np.asarray(data["hilbert_spectrum"], float),
+                np.asarray(data["marginal_spectrum"], float),
+                str(_scalar(data, "method", "emd")), str(_scalar(data, "decomposition", "emd")),
+                str(_scalar(data, "time_unit", "unknown")),
+                str(_scalar(data, "frequency_unit", "1/time")),
+                float(_scalar(data, "frequency_min", np.nan)),
+                float(_scalar(data, "frequency_max", np.nan)),
+                float(_scalar(data, "frequency_step", np.nan)),
+                float(_scalar(data, "orthogonality", np.nan)),
+                np.asarray(data["pairwise_orthogonality"], float)
+                if "pairwise_orthogonality" in data.files else np.asarray([], dtype=float),
+                np.asarray(data["noise_amplitudes"], float)
+                if "noise_amplitudes" in data.files else np.asarray([], dtype=float),
+                int(_scalar(data, "ensemble_size", 0)),
+            )
+
+
+HHTResults = HHTResult
+
+
+@dataclass(frozen=True)
+class LombScargleResult(ReferenceMixin):
+    _reference_keys = ("lomb1976", "scargle1982", "zechmeister2009", "vanderplas2018")
     time: np.ndarray
     values: np.ndarray
     frequency: np.ndarray
@@ -183,7 +431,8 @@ LombScargleResults = LombScargleResult
 
 
 @dataclass(frozen=True)
-class JurkevichResult:
+class JurkevichResult(ReferenceMixin):
+    _reference_keys = ("jurkevich1971",)
     time: np.ndarray
     values: np.ndarray
     period: np.ndarray
@@ -235,7 +484,8 @@ JurkevichResults = JurkevichResult
 
 
 @dataclass(frozen=True)
-class DCFResult:
+class DCFResult(ReferenceMixin):
+    _reference_keys = ("edelson1988",)
     time: np.ndarray
     values: np.ndarray
     lag: np.ndarray
@@ -287,7 +537,8 @@ DCFResults = DCFResult
 
 
 @dataclass(frozen=True)
-class Z2nResult:
+class Z2nResult(ReferenceMixin):
+    _reference_keys = ("buccheri1983", "kerr2011")
     event_times: np.ndarray
     frequency: np.ndarray
     statistic: np.ndarray
@@ -372,7 +623,8 @@ Z2nResults = Z2nResult
 
 
 @dataclass(frozen=True)
-class MCMCResult:
+class MCMCResult(ReferenceMixin):
+    _reference_keys = ("foremanmackey2013",)
     """Posterior samples and diagnostics produced by :func:`run_mcmc`.
 
     ``samples`` contains the flattened post-burn-in chain, with one parameter
@@ -407,14 +659,40 @@ class MCMCResult:
     errors: np.ndarray = field(default_factory=lambda: np.asarray([], dtype=float))
 
     @property
-    def posterior(self):
+    def posterior(self) -> ResultNamespace:
+        """Named marginal posterior summaries with central 68% intervals."""
+        values = {
+            name: _central_interval(self.samples[:, index])
+            for index, name in enumerate(self._parameter_labels)
+        }
+        values.update({
+            name: _central_interval(samples)
+            for name, samples in _qpo_values(
+                self.samples, self.model_metadata, 0, self.ndim
+            ).items()
+        })
+        return _namespace(values)
+
+    @property
+    def posterior_samples(self):
         """Flattened posterior samples, shaped ``(n_samples, n_parameters)``."""
         return self.samples
 
     @property
-    def posterior_samples(self):
-        """Alias for :attr:`posterior` useful in downstream analysis code."""
-        return self.samples
+    def map(self) -> ResultNamespace:
+        """Named maximum-a-posteriori point estimate (not an interval)."""
+        return _point_namespace(
+            self.maximum_a_posteriori_sample, self._parameter_labels,
+            self.model_metadata,
+        )
+
+    @property
+    def mle(self) -> ResultNamespace:
+        """Named maximum-likelihood point estimate (not an interval)."""
+        return _point_namespace(
+            self.maximum_likelihood_sample, self._parameter_labels,
+            self.model_metadata,
+        )
 
     @property
     def log_prob(self):
@@ -612,7 +890,7 @@ class MCMCResult:
         if self.log_likelihood_values.size != self.n_samples:
             raise ValueError(
                 "log-likelihood values are unavailable in this result; "
-                "rerun MCMC with the current burstqpo version"
+                "MLE cannot be computed"
             )
         return self.samples[int(np.argmax(self.log_likelihood_values))].copy()
 
@@ -663,7 +941,13 @@ class MCMCResult:
 
         return plot_mcmc_corner(self, **kwargs)
 
-    def qpo_posterior(self, qpo_index=0):
+    def plot_fit(self, mean_function=None, **kwargs):
+        """Plot the fitted mean model and standardized residuals."""
+        from .visualization import plot_mcmc_fit
+
+        return plot_mcmc_fit(self, mean_function, **kwargs)
+
+    def qpo_posterior(self, qpo_index=0) -> ResultNamespace:
         """Return physical QPO quantities for every posterior sample.
 
         For ``a exp(-c|tau|) cos(2*pi*f*tau)``, this returns ``a``, ``c``,
@@ -696,7 +980,7 @@ class MCMCResult:
         amplitude = np.exp(log_a)
         decay_rate = np.exp(log_c)
         frequency = np.exp(log_f)
-        return {
+        return _namespace({
             "amplitude": amplitude,
             "decay_rate": decay_rate,
             "frequency": frequency,
@@ -704,29 +988,10 @@ class MCMCResult:
             "damping_time": 1.0 / decay_rate,
             "coherence_cycles": frequency / decay_rate,
             "quality_factor": np.pi * frequency / decay_rate,
-        }
+        })
 
-    def qpo_summary(self, qpo_index=0):
-        """Summarize QPO posterior quantities with central 68% intervals.
 
-        Each result is ``(median, lower_error, upper_error)`` with a negative
-        lower error. A constrained QPO posterior describes the fitted QPO
-        component; it does not by itself establish evidence for a QPO over a
-        red-noise-only model.
-        """
-        derived = self.qpo_posterior(qpo_index=qpo_index)
-
-        def summarize(values):
-            low, center, high = np.quantile(
-                values, [0.158655, 0.5, 0.841345]
-            )
-            return (
-                float(center), float(low - center), float(high - center)
-            )
-
-        return {name: summarize(values) for name, values in derived.items()}
-
-    def predict_qpo(
+    def gp_predict_qpo(
         self,
         time,
         counts,
@@ -738,6 +1003,7 @@ class MCMCResult:
         prediction_time=None,
         max_samples=256,
         random_state=None,
+        progress=True,
     ):
         """Return the posterior predictive latent QPO component.
 
@@ -775,7 +1041,7 @@ class MCMCResult:
 
         conditional_means = []
         conditional_covariances = []
-        for index in indices:
+        for row, index in enumerate(indices):
             conditional_mean, conditional_covariance = qpo_conditional(
                 self.samples[index],
                 training_time,
@@ -788,6 +1054,7 @@ class MCMCResult:
             )
             conditional_means.append(conditional_mean)
             conditional_covariances.append(conditional_covariance)
+            _show_progress("GP QPO prediction", row, len(indices), progress)
 
         means = np.asarray(conditional_means, dtype=float)
         covariances = np.asarray(conditional_covariances, dtype=float)
@@ -800,13 +1067,67 @@ class MCMCResult:
         posterior_covariance = 0.5 * (
             posterior_covariance + posterior_covariance.T
         )
-        return {
+        return _namespace({
             "time": prediction_time.copy(),
             "mean": posterior_mean,
             "std": np.sqrt(np.maximum(np.diag(posterior_covariance), 0.0)),
             "covariance": posterior_covariance,
             "sample_indices": np.asarray(indices, dtype=int),
-        }
+        })
+
+    def gp_predict(
+        self,
+        time,
+        counts,
+        errors,
+        mean_function,
+        kernel_function,
+        *,
+        prediction_time=None,
+        max_samples=256,
+        random_state=None,
+        prediction_errors=None,
+        progress=True,
+    ):
+        """Return the posterior predictive complete latent GP light curve."""
+        if not callable(mean_function) or not callable(kernel_function):
+            raise TypeError("mean_function and kernel_function must be callable")
+        training_time = np.asarray(time, dtype=float)
+        counts = np.asarray(counts, dtype=float)
+        errors = np.asarray(errors, dtype=float)
+        prediction_time = training_time if prediction_time is None else np.asarray(prediction_time, dtype=float)
+        if (training_time.ndim != 1 or not training_time.size
+                or counts.shape != training_time.shape or errors.shape != training_time.shape
+                or prediction_time.ndim != 1 or not prediction_time.size):
+            raise ValueError("time, counts, errors and prediction_time must be matching 1D arrays")
+        if not self.n_samples:
+            raise ValueError("posterior contains no samples")
+        indices = _posterior_indices(self.n_samples, max_samples, random_state)
+        from .bayesian.gp import gp_predictive
+        means = []
+        covariances = []
+        for row, index in enumerate(indices):
+            mean, covariance = gp_predictive(
+                self.samples[index], training_time, counts, errors,
+                mean_function, kernel_function, prediction_time,
+                prediction_errors=prediction_errors,
+            )
+            means.append(mean)
+            covariances.append(covariance)
+            _show_progress("GP prediction", row, len(indices), progress)
+        means = np.asarray(means, dtype=float)
+        covariances = np.asarray(covariances, dtype=float)
+        posterior_mean = np.mean(means, axis=0)
+        centered = means - posterior_mean
+        posterior_covariance = np.mean(covariances, axis=0) + centered.T @ centered / len(means)
+        posterior_covariance = 0.5 * (posterior_covariance + posterior_covariance.T)
+        return _namespace({
+            "time": prediction_time.copy(),
+            "mean": posterior_mean,
+            "std": np.sqrt(np.maximum(np.diag(posterior_covariance), 0.0)),
+            "covariance": posterior_covariance,
+            "sample_indices": np.asarray(indices, dtype=int),
+        })
 
     def __iter__(self):
         """Allow legacy four-value unpacking of an MCMC result."""
@@ -970,3 +1291,374 @@ class MCMCResult:
 
 
 MCMCResults = MCMCResult
+
+
+@dataclass(frozen=True)
+class NestedResult(ReferenceMixin):
+    """Evidence and posterior samples produced by :func:`run_nested`.
+
+    ``raw_samples`` are the points generated by nested sampling and are not
+    equally weighted. ``posterior_samples`` are equal-weight samples obtained
+    from their nested posterior weights. ``samples`` is an alias for the
+    latter so posterior-predictive utilities can consume MCMC and nested
+    results through the same small interface.
+    """
+
+    _reference_keys = ("skilling2006", "speagle2020")
+    raw_samples: np.ndarray
+    raw_log_likelihood: np.ndarray
+    raw_log_weight: np.ndarray
+    posterior_samples: np.ndarray
+    posterior_weights: np.ndarray
+    log_evidence: float
+    log_evidence_error: float
+    log_evidence_history: np.ndarray = field(default_factory=lambda: np.asarray([], dtype=float))
+    log_evidence_error_history: np.ndarray = field(default_factory=lambda: np.asarray([], dtype=float))
+    nlive: np.ndarray = field(default_factory=lambda: np.asarray([], dtype=int))
+    model_id: str = ""
+    seed: Optional[int] = None
+    parameter_names: tuple = ()
+    sampler_config: dict = field(default_factory=dict)
+    prior_metadata: dict = field(default_factory=dict)
+    model_metadata: dict = field(default_factory=dict)
+    likelihood_name: str = ""
+    extra_metadata: dict = field(default_factory=dict)
+    n_observations: Optional[int] = None
+    time: np.ndarray = field(default_factory=lambda: np.asarray([], dtype=float))
+    counts: np.ndarray = field(default_factory=lambda: np.asarray([], dtype=float))
+    errors: np.ndarray = field(default_factory=lambda: np.asarray([], dtype=float))
+    sampler_result: object = field(default=None, repr=False, compare=False)
+    raw_log_prior: np.ndarray = field(
+        default_factory=lambda: np.asarray([], dtype=float), repr=False
+    )
+
+    @property
+    def samples(self):
+        """Equal-weight posterior samples, compatible with ``MCMCResult``."""
+        return self.posterior_samples
+
+    @property
+    def posterior(self) -> ResultNamespace:
+        names = self.parameter_names or tuple(f"theta_{i}" for i in range(self.ndim))
+        values = {
+            name: _central_interval(self.posterior_samples[:, index])
+            for index, name in enumerate(names)
+        } if self.n_samples else {}
+        values.update({
+            name: _central_interval(samples)
+            for name, samples in _qpo_values(
+                self.posterior_samples, self.model_metadata, 0, self.ndim
+            ).items()
+        })
+        return _namespace(values)
+
+    @property
+    def posterior_samples_equal(self):
+        return self.posterior_samples
+
+    @property
+    def logz(self):
+        """Compatibility alias for dynesty's evidence history."""
+        return self.log_evidence_history
+
+    @property
+    def logzerr(self):
+        """Compatibility alias for dynesty's evidence-error history."""
+        return self.log_evidence_error_history
+
+    @property
+    def ndim(self):
+        return int(self.posterior_samples.shape[1]) if self.posterior_samples.ndim == 2 else 0
+
+    @property
+    def _parameter_labels(self):
+        if len(self.parameter_names) == self.ndim:
+            return self.parameter_names
+        return tuple(f"theta_{index}" for index in range(self.ndim))
+
+    @property
+    def n_samples(self):
+        return int(self.posterior_samples.shape[0])
+
+    @property
+    def log_likelihood_values(self):
+        """Raw nested likelihood values, retained for compatibility."""
+        return self.raw_log_likelihood
+
+    @property
+    def maximum_log_likelihood(self):
+        return float(np.max(self.raw_log_likelihood)) if self.raw_log_likelihood.size else float("-inf")
+
+    @property
+    def maximum_likelihood_sample(self):
+        if not self.raw_log_likelihood.size:
+            raise ValueError("nested result contains no likelihood values")
+        return self.raw_samples[int(np.argmax(self.raw_log_likelihood))]
+
+    @property
+    def map(self) -> ResultNamespace:
+        """Named maximum-a-posteriori point among the nested samples."""
+        if self.raw_log_prior.size != self.raw_samples.shape[0]:
+            raise ValueError(
+                "nested result has no stored log-prior values for MAP; "
+                "rerun nested sampling with the current burstqpo version"
+            )
+        names = self.parameter_names or tuple(f"theta_{i}" for i in range(self.ndim))
+        index = int(np.argmax(self.raw_log_likelihood + self.raw_log_prior))
+        return _point_namespace(self.raw_samples[index], names, self.model_metadata)
+
+    @property
+    def mle(self) -> ResultNamespace:
+        """Named maximum-likelihood point among the nested samples."""
+        names = self.parameter_names or tuple(f"theta_{i}" for i in range(self.ndim))
+        return _point_namespace(self.maximum_likelihood_sample, names, self.model_metadata)
+
+    @property
+    def posterior_means(self):
+        if self.n_samples == 0:
+            return {}
+        names = self.parameter_names or tuple(f"theta_{i}" for i in range(self.ndim))
+        return {name: float(value) for name, value in zip(names, np.mean(self.posterior_samples, axis=0))}
+
+    @property
+    def posterior_samples_equal(self):
+        """Equal-weight samples used for posterior calculations."""
+        return self.posterior_samples
+
+    @property
+    def posterior_1sigma_values(self):
+        if self.n_samples == 0:
+            return np.asarray([], dtype=float)
+        return 0.5 * (
+            np.percentile(self.posterior_samples, 84.1344746, axis=0)
+            - np.percentile(self.posterior_samples, 15.8655254, axis=0)
+        )
+
+    @property
+    def posterior_1sigma(self):
+        names = self.parameter_names or tuple(f"theta_{i}" for i in range(self.ndim))
+        return {name: float(value) for name, value in zip(names, self.posterior_1sigma_values)}
+
+    def parameter(self, name):
+        if name not in self.parameter_names:
+            raise KeyError(f"unknown parameter: {name}")
+        return self.posterior_samples[:, self.parameter_names.index(name)]
+
+    def qpo_posterior(self, qpo_index=0) -> ResultNamespace:
+        """Return physical QPO quantities for every nested posterior sample."""
+        values = _qpo_values(self.samples, self.model_metadata, qpo_index, self.ndim)
+        if not values:
+            raise ValueError("result metadata does not contain a QPO kernel")
+        return _namespace(values)
+
+    def plot_corner(self, **kwargs):
+        """Plot marginal and pairwise projections of nested posterior samples."""
+        from .visualization import plot_mcmc_corner
+        return plot_mcmc_corner(self, **kwargs)
+
+    def plot_fit(self, mean_function=None, **kwargs):
+        """Plot the fitted mean model and standardized residuals."""
+        from .visualization import plot_mcmc_fit
+        return plot_mcmc_fit(self, mean_function, **kwargs)
+
+    def gp_predict_qpo(
+        self,
+        time,
+        counts,
+        errors,
+        mean_function,
+        kernel_function,
+        qpo_kernel,
+        *,
+        prediction_time=None,
+        max_samples=256,
+        random_state=None,
+        progress=True,
+    ):
+        """Return the posterior-predictive latent QPO component."""
+        if not callable(mean_function) or not callable(kernel_function):
+            raise TypeError("mean_function and kernel_function must be callable")
+        if not callable(qpo_kernel):
+            raise TypeError("qpo_kernel must be callable")
+        training_time = np.asarray(time, dtype=float)
+        counts = np.asarray(counts, dtype=float)
+        errors = np.asarray(errors, dtype=float)
+        if training_time.ndim != 1 or not training_time.size:
+            raise ValueError("time must be a non-empty one-dimensional array")
+        if counts.shape != training_time.shape or errors.shape != training_time.shape:
+            raise ValueError("counts and errors must match time")
+        if prediction_time is None:
+            prediction_time = training_time
+        else:
+            prediction_time = np.asarray(prediction_time, dtype=float)
+        if prediction_time.ndim != 1 or not prediction_time.size:
+            raise ValueError("prediction_time must be a non-empty one-dimensional array")
+        if not self.n_samples:
+            raise ValueError("nested result contains no posterior samples")
+        indices = _posterior_indices(self.n_samples, max_samples, random_state)
+        from .bayesian.gp import qpo_conditional
+        means = []
+        covariances = []
+        for row, index in enumerate(indices):
+            conditional_mean, conditional_covariance = qpo_conditional(
+                self.samples[index], training_time, counts, errors,
+                mean_function, kernel_function, qpo_kernel, prediction_time,
+            )
+            means.append(conditional_mean)
+            covariances.append(conditional_covariance)
+            _show_progress("GP QPO prediction", row, len(indices), progress)
+        means = np.asarray(means, dtype=float)
+        covariances = np.asarray(covariances, dtype=float)
+        posterior_mean = np.mean(means, axis=0)
+        centered = means - posterior_mean
+        posterior_covariance = np.mean(covariances, axis=0) + (
+            centered.T @ centered / len(means)
+        )
+        posterior_covariance = 0.5 * (posterior_covariance + posterior_covariance.T)
+        return _namespace({
+            "time": prediction_time.copy(),
+            "mean": posterior_mean,
+            "std": np.sqrt(np.maximum(np.diag(posterior_covariance), 0.0)),
+            "covariance": posterior_covariance,
+            "sample_indices": np.asarray(indices, dtype=int),
+        })
+
+    def gp_predict(
+        self,
+        time,
+        counts,
+        errors,
+        mean_function,
+        kernel_function,
+        *,
+        prediction_time=None,
+        max_samples=256,
+        random_state=None,
+        prediction_errors=None,
+        progress=True,
+    ):
+        """Return the posterior predictive complete latent GP light curve."""
+        if not callable(mean_function) or not callable(kernel_function):
+            raise TypeError("mean_function and kernel_function must be callable")
+        training_time = np.asarray(time, dtype=float)
+        counts = np.asarray(counts, dtype=float)
+        errors = np.asarray(errors, dtype=float)
+        prediction_time = training_time if prediction_time is None else np.asarray(prediction_time, dtype=float)
+        if (training_time.ndim != 1 or not training_time.size
+                or counts.shape != training_time.shape or errors.shape != training_time.shape
+                or prediction_time.ndim != 1 or not prediction_time.size):
+            raise ValueError("time, counts, errors and prediction_time must be matching 1D arrays")
+        if not self.n_samples:
+            raise ValueError("nested result contains no posterior samples")
+        indices = _posterior_indices(self.n_samples, max_samples, random_state)
+        from .bayesian.gp import gp_predictive
+        means = []
+        covariances = []
+        for row, index in enumerate(indices):
+            mean, covariance = gp_predictive(
+                self.samples[index], training_time, counts, errors,
+                mean_function, kernel_function, prediction_time,
+                prediction_errors=prediction_errors,
+            )
+            means.append(mean)
+            covariances.append(covariance)
+            _show_progress("GP prediction", row, len(indices), progress)
+        means = np.asarray(means, dtype=float)
+        covariances = np.asarray(covariances, dtype=float)
+        posterior_mean = np.mean(means, axis=0)
+        centered = means - posterior_mean
+        posterior_covariance = np.mean(covariances, axis=0) + centered.T @ centered / len(means)
+        posterior_covariance = 0.5 * (posterior_covariance + posterior_covariance.T)
+        return _namespace({
+            "time": prediction_time.copy(),
+            "mean": posterior_mean,
+            "std": np.sqrt(np.maximum(np.diag(posterior_covariance), 0.0)),
+            "covariance": posterior_covariance,
+            "sample_indices": np.asarray(indices, dtype=int),
+        })
+
+    @property
+    def metadata(self):
+        return _json_safe({
+            "model_id": self.model_id,
+            "seed": self.seed,
+            "parameter_names": list(self.parameter_names),
+            "sampler_config": self.sampler_config,
+            "prior": self.prior_metadata,
+            "models": self.model_metadata,
+            "likelihood": self.likelihood_name,
+            "extra": self.extra_metadata,
+            "n_observations": self.n_observations,
+            "log_evidence": self.log_evidence,
+            "log_evidence_error": self.log_evidence_error,
+        })
+
+    def save_npz(self, path):
+        output = _output_path(path, ".npz")
+        np.savez_compressed(
+            output,
+            raw_samples=self.raw_samples,
+            raw_log_likelihood=self.raw_log_likelihood,
+            raw_log_weight=self.raw_log_weight,
+            raw_log_prior=self.raw_log_prior,
+            posterior_samples=self.posterior_samples,
+            posterior_weights=self.posterior_weights,
+            log_evidence=self.log_evidence,
+            log_evidence_error=self.log_evidence_error,
+            log_evidence_history=self.log_evidence_history,
+            log_evidence_error_history=self.log_evidence_error_history,
+            nlive=self.nlive,
+            model_id=self.model_id,
+            seed=-1 if self.seed is None else int(self.seed),
+            parameter_names=np.asarray(self.parameter_names, dtype=str),
+            n_observations=-1 if self.n_observations is None else int(self.n_observations),
+            time=self.time,
+            counts=self.counts,
+            errors=self.errors,
+            metadata_json=json.dumps(self.metadata, ensure_ascii=False, allow_nan=False),
+        )
+        return output
+
+    @classmethod
+    def load_npz(cls, path):
+        with np.load(Path(path), allow_pickle=False) as data:
+            required = {
+                "raw_samples", "raw_log_likelihood", "raw_log_weight",
+                "posterior_samples", "posterior_weights", "log_evidence",
+                "log_evidence_error",
+            }
+            missing = required.difference(data.files)
+            if missing:
+                raise ValueError(f"NPZ file is missing nested fields: {sorted(missing)}")
+            metadata = json.loads(str(data["metadata_json"].item())) if "metadata_json" in data.files else {}
+            seed = int(_scalar(data, "seed", -1))
+            n_obs = int(_scalar(data, "n_observations", -1))
+            return cls(
+                np.asarray(data["raw_samples"], dtype=float),
+                np.asarray(data["raw_log_likelihood"], dtype=float),
+                np.asarray(data["raw_log_weight"], dtype=float),
+                np.asarray(data["posterior_samples"], dtype=float),
+                np.asarray(data["posterior_weights"], dtype=float),
+                float(data["log_evidence"]),
+                float(data["log_evidence_error"]),
+                np.asarray(data["log_evidence_history"], dtype=float) if "log_evidence_history" in data.files else np.asarray([], dtype=float),
+                np.asarray(data["log_evidence_error_history"], dtype=float) if "log_evidence_error_history" in data.files else np.asarray([], dtype=float),
+                np.asarray(data["nlive"], dtype=int) if "nlive" in data.files else np.asarray([], dtype=int),
+                str(_scalar(data, "model_id", metadata.get("model_id", ""))),
+                None if seed < 0 else seed,
+                tuple(str(name) for name in (data["parameter_names"] if "parameter_names" in data.files else metadata.get("parameter_names", []))),
+                dict(metadata.get("sampler_config", {})),
+                dict(metadata.get("prior", {})),
+                dict(metadata.get("models", {})),
+                str(metadata.get("likelihood", "")),
+                dict(metadata.get("extra", {})),
+                None if n_obs < 0 else n_obs,
+                np.asarray(data["time"], dtype=float) if "time" in data.files else np.asarray([], dtype=float),
+                np.asarray(data["counts"], dtype=float) if "counts" in data.files else np.asarray([], dtype=float),
+                np.asarray(data["errors"], dtype=float) if "errors" in data.files else np.asarray([], dtype=float),
+                raw_log_prior=np.asarray(data["raw_log_prior"], dtype=float)
+                if "raw_log_prior" in data.files else np.asarray([], dtype=float),
+            )
+
+
+NestedResults = NestedResult

@@ -5,12 +5,14 @@ from __future__ import annotations
 import numpy as np
 from scipy.optimize import curve_fit
 from scipy.signal import find_peaks
+from ..references import cited_by
 
 
 def _gaussian(x, amplitude, center, sigma):
     return amplitude * np.exp(-0.5 * ((x - center) / sigma) ** 2)
 
 
+@cited_by("burstqpo_software")
 def find_periodogram_peaks(frequency, power, *, top_n=3, min_period=0.0,
                            prominence=None, distance=1, fit_width=5,
                            coordinate_is_frequency=True):

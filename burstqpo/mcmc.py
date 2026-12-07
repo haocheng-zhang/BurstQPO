@@ -1,6 +1,7 @@
 import numpy as np
 
 from .results import MCMCResult
+from .references import cited_by
 
 __all__ = ["MCMCResult", "MCMCResults", "run_mcmc"]
 
@@ -17,6 +18,7 @@ def _callable_metadata(function):
     }
 
 
+@cited_by("foremanmackey2013")
 def run_mcmc(
         time,
         counts,
@@ -30,6 +32,7 @@ def run_mcmc(
         model_id=None,
         parameter_names=None,
         metadata=None,
+        progress=True,
 ):
     """Run emcee using an externally defined prior and likelihood.
 
@@ -265,7 +268,8 @@ def run_mcmc(
                 ("log_likelihood", float),
             ],
         )
-        sampler.run_mcmc(walkers, n_steps, progress=False)
+        show_progress = bool(progress)
+        sampler.run_mcmc(walkers, n_steps, progress=show_progress)
     finally:
         np.random.set_state(old_random_state)
 
@@ -305,6 +309,7 @@ def run_mcmc(
             "n_steps": n_steps,
             "burn_in": burn_in,
             "thin": thin,
+            "progress": show_progress,
         },
         prior_metadata=_callable_metadata(prior),
         model_metadata={

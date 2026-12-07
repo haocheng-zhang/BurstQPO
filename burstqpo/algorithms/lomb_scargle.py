@@ -6,6 +6,7 @@ import numpy as np
 from astropy.timeseries import LombScargle
 
 from ..results import LombScargleResult
+from ..references import cited_by
 from .peaks import find_periodogram_peaks
 
 __all__ = ["lomb_scargle", "lsp", "compute_lomb_scargle", "compute_lsp", "find_lomb_scargle_peaks"]
@@ -62,6 +63,7 @@ def _make_frequency_grid(t, frequencies, frequency_min, frequency_max, frequency
     return fmin + step * np.arange(int(np.floor((fmax - fmin) / step + 1e-12)) + 1)
 
 
+@cited_by("lomb1976", "scargle1982", "vanderplas2018")
 def lomb_scargle(time, values, uncertainty=None, *, frequencies=None, frequency_min=None,
                  frequency_max=None, frequency_step=None, divide_freq_step=10.0,
                  mode="auto", fit_mean=True, center_data=True, normalization="standard",
@@ -96,6 +98,7 @@ lsp = lomb_scargle
 compute_lsp = lomb_scargle
 
 
+@cited_by("lomb1976", "scargle1982", "vanderplas2018")
 def find_lomb_scargle_peaks(result: LombScargleResult, *, top_n=3, min_period=0.0,
                             prominence=None, distance=1, fit_width=5):
     """Find LSP/GLSP candidates from the computed power spectrum."""

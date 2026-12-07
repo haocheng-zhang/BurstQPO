@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import numpy as np
 from ..results import WWZResult
+from ..references import cited_by
 from .peaks import find_periodogram_peaks
 
 __all__ = [
@@ -56,7 +57,7 @@ if njit is not None:
         return matrix[0, 3], matrix[1, 3], matrix[2, 3]
 
     @njit(parallel=True, cache=True)
-    def _wwz_core_numba(series, flux, tau, omega, c):
+    def _wwz_core_numba(series, flux, tau, omega, c, measurement_weights, use_measurement_weights):
         tau_len, f_len = tau.shape[0], omega.shape[0]
         n_eff = np.empty((tau_len, f_len), dtype=np.float64)
         vx_out = np.empty((tau_len, f_len), dtype=np.float64)
@@ -71,6 +72,8 @@ if njit is not None:
                 for k in range(series.shape[0]):
                     phase = w * (series[k] - tau[i])
                     weight = math.exp(-c * phase * phase)
+                    if use_measurement_weights:
+                        weight *= measurement_weights[k]
                     if weight <= cutoff:
                         continue
                     co, si, y = math.cos(phase), math.sin(phase), flux[k]
@@ -119,7 +122,7 @@ else:  # pragma: no cover - optional-dependency fallback
     _wwz_core_numba = None
 
 
-def _wwz_core_numpy(series, flux, tau, omega, c):
+def _wwz_core_numpy(series, flux, tau, omega, c, measurement_weights=None):
     """Readable NumPy fallback used when Numba is unavailable."""
     shape = (len(tau), len(omega))
     n_eff = np.full(shape, np.nan)
@@ -130,6 +133,8 @@ def _wwz_core_numpy(series, flux, tau, omega, c):
         for j, w in enumerate(omega):
             phase = w * (series - center)
             weights = np.exp(-c * phase * phase)
+            if measurement_weights is not None:
+                weights *= measurement_weights
             weights[weights <= 1e-12] = 0.0
             sw = weights.sum()
             w2 = np.dot(weights, weights)
@@ -181,6 +186,7 @@ def _frequency_grid(frequencies, frequency_parameters):
     return grid
 
 
+@cited_by("foster1996")
 def wwz(time, values, frequencies=None, *, uncertainty=None, frequency_parameters=None,
         tau=None, tau_number=1000, c=0.0125, time_unit="unknown") -> WWZResult:
     """Compute the Foster weighted wavelet Z-transform.
@@ -197,8 +203,8 @@ def wwz(time, values, frequencies=None, *, uncertainty=None, frequency_parameter
     if errors is not None:
         if errors.ndim != 1 or len(errors) != len(series):
             raise ValueError("uncertainty must be one-dimensional and have the same length as time")
-        if np.any(np.isfinite(errors) & (errors < 0)):
-            raise ValueError("finite uncertainty values must be non-negative")
+        if np.any(~np.isfinite(errors)) or np.any(errors <= 0):
+            raise ValueError("uncertainty must contain finite, strictly positive values")
     finite = np.isfinite(series) & np.isfinite(flux)
     if errors is not None:
         errors = errors[finite]
@@ -209,6 +215,7 @@ def wwz(time, values, frequencies=None, *, uncertainty=None, frequency_parameter
     series, flux = np.ascontiguousarray(series[order]), np.ascontiguousarray(flux[order])
     if errors is not None:
         errors = np.ascontiguousarray(errors[order])
+    measurement_weights = None if errors is None else np.ascontiguousarray(1.0 / errors ** 2)
     time_origin = float(series[0])
     original_series = series
     series = series - time_origin
@@ -230,9 +237,16 @@ def wwz(time, values, frequencies=None, *, uncertainty=None, frequency_parameter
         raise ValueError("tau must be a non-empty one-dimensional finite array")
     omega = 2.0 * np.pi * freq
     if _wwz_core_numba is not None:
-        n_eff, vx, vy, amplitude = _wwz_core_numba(series, flux, tau_values, omega, c)
+        if measurement_weights is None:
+            measurement_weights = np.empty(0, dtype=float)
+        n_eff, vx, vy, amplitude = _wwz_core_numba(
+            series, flux, tau_values, omega, c, measurement_weights,
+            errors is not None,
+        )
     else:
-        n_eff, vx, vy, amplitude = _wwz_core_numpy(series, flux, tau_values, omega, c)
+        n_eff, vx, vy, amplitude = _wwz_core_numpy(
+            series, flux, tau_values, omega, c, measurement_weights
+        )
     denominator = 2.0 * (vx - vy)
     power = np.full_like(vx, np.nan)
     valid = np.isfinite(denominator) & np.isfinite(n_eff) & np.isfinite(vy) & (denominator > 0) & (n_eff > 3) & (vy >= 0)
@@ -256,19 +270,31 @@ def wwz(time, values, frequencies=None, *, uncertainty=None, frequency_parameter
 compute_wwz = wwz
 
 
-def project_wwz(power, tau, frequency, c=0.0125, use_coi=True) -> np.ndarray:
+@cited_by("foster1996")
+def project_wwz(power, tau, frequency, c=0.0125, use_coi=True,
+                time_bounds=None) -> np.ndarray:
     """Average WWZ power over time.
 
     Parameters
     ----------
     use_coi : bool, default=True
         If true, exclude the cone-of-influence region before averaging.
+    time_bounds : pair of float, optional
+        Observation start and end times used for the COI. If omitted, the
+        historical behavior uses the minimum and maximum of ``tau``.
     """
     matrix, taus, freqs = np.asarray(power, dtype=float), np.asarray(tau, dtype=float), np.asarray(frequency, dtype=float)
     if matrix.shape != (len(taus), len(freqs)):
         raise ValueError("power shape must be (len(tau), len(frequency))")
     if c <= 0 or not np.isfinite(c):
         raise ValueError("c must be finite and greater than zero")
+    if time_bounds is None:
+        start, end = float(np.min(taus)), float(np.max(taus))
+    else:
+        bounds = np.asarray(time_bounds, dtype=float)
+        if bounds.shape != (2,) or np.any(~np.isfinite(bounds)) or bounds[1] <= bounds[0]:
+            raise ValueError("time_bounds must be two finite, strictly increasing values")
+        start, end = float(bounds[0]), float(bounds[1])
     masked = matrix.copy()
     if use_coi:
         for j, freq in enumerate(freqs):
@@ -276,7 +302,7 @@ def project_wwz(power, tau, frequency, c=0.0125, use_coi=True) -> np.ndarray:
                 masked[:, j] = np.nan
                 continue
             delta = 1.0 / (2.0 * np.pi * freq * np.sqrt(c))
-            masked[(taus < taus.min() + delta) | (taus > taus.max() - delta), j] = np.nan
+            masked[(taus < start + delta) | (taus > end - delta), j] = np.nan
     else:
         masked[:, ~np.isfinite(freqs) | (freqs <= 0)] = np.nan
     valid_count = np.sum(np.isfinite(masked), axis=0)
@@ -287,6 +313,7 @@ def project_wwz(power, tau, frequency, c=0.0125, use_coi=True) -> np.ndarray:
     return projection
 
 
+@cited_by("foster1996")
 def find_wwz_peaks(result: WWZResult, *, top_n=3, min_period=0.0, prominence=None, distance=1,
                    fit_width=5, use_coi=True) -> list[dict]:
     """Find strong projected WWZ peaks and estimate period uncertainty.
@@ -297,7 +324,8 @@ def find_wwz_peaks(result: WWZResult, *, top_n=3, min_period=0.0, prominence=Non
         If true, find peaks from the projection after excluding COI.
     """
     projection = project_wwz(
-        result.power, result.tau, result.frequency, result._c, use_coi=use_coi
+        result.power, result.tau, result.frequency, result._c, use_coi=use_coi,
+        time_bounds=(result.time[0], result.time[-1]) if result.time.size else None,
     )
     return find_periodogram_peaks(
         result.frequency, projection, top_n=top_n, min_period=min_period,

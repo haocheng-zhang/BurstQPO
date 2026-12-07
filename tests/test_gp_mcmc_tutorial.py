@@ -9,11 +9,11 @@ def test_real_fred_red_noise_qpo_gp_mcmc_workflow(tmp_path):
     result, restored, output = run_tutorial(tmp_path)
 
     # This short run tests plumbing, not statistical convergence.
-    assert result.posterior.shape == (360, 11)
+    assert result.posterior_samples.shape == (360, 11)
     assert np.all(np.isfinite(result.log_probability))
     assert result.parameter_names == PARAMETER_NAMES
     np.testing.assert_array_equal(
-        result.parameter("log_f_qpo"), result.posterior[:, 10]
+        result.parameter("log_f_qpo"), result.posterior_samples[:, 10]
     )
     assert result.prior["type"] == "prior"
     assert result.models["mean_function"]["name"] == "sum"
@@ -23,13 +23,13 @@ def test_real_fred_red_noise_qpo_gp_mcmc_workflow(tmp_path):
     ]
     assert result.models["kernel_function"]["name"] == "sum"
 
-    np.testing.assert_allclose(restored.posterior, result.posterior)
+    np.testing.assert_allclose(restored.posterior_samples, result.posterior_samples)
     assert restored.parameter_names == PARAMETER_NAMES
     assert restored.sampler_config["n_walkers"] == 24
     assert restored.log_prior_values.shape == (360,)
     assert restored.log_likelihood_values.shape == (360,)
     assert np.isfinite(restored.maximum_log_likelihood)
-    assert set(restored.qpo_summary()) >= {
+    assert set(vars(restored.posterior)) >= {
         "frequency", "period", "damping_time", "quality_factor"
     }
     figure, axes = restored.plot_corner(

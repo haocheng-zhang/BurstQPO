@@ -38,7 +38,8 @@ def test_z2n_returns_local_and_global_pvalues_and_round_trips(tmp_path):
     events = np.sort(rng.uniform(0.0, 20.0, 500))
     frequencies = np.linspace(0.2, 2.0, 300)
 
-    result = z2n(events, frequencies=frequencies, n_harmonics=2)
+    with pytest.warns(RuntimeWarning, match="uniform-phase"):
+        result = z2n(events, frequencies=frequencies, n_harmonics=2)
 
     assert result.local_pvalue.shape == frequencies.shape
     assert result.global_pvalue().shape == frequencies.shape

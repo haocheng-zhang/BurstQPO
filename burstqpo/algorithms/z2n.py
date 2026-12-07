@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import numpy as np
+import warnings
 from scipy.stats import chi2
 
 from ..results import Z2nResult
+from ..references import cited_by
 from .peaks import find_periodogram_peaks
 
 __all__ = [
@@ -15,6 +17,7 @@ __all__ = [
 ]
 
 
+@cited_by("buccheri1983", "kerr2011")
 def z2n_single_pvalue(z_value, n_harmonics=1):
     """Return the fixed-frequency tail probability for a Z^2_n value.
 
@@ -30,6 +33,7 @@ def z2n_single_pvalue(z_value, n_harmonics=1):
     return float(probability) if probability.ndim == 0 else probability
 
 
+@cited_by("buccheri1983", "kerr2011")
 def global_pvalue_from_trials(p_single, n_trials):
     """Apply a Sidak trial correction to one or more local p-values."""
     probabilities = np.asarray(p_single, dtype=float)
@@ -60,6 +64,7 @@ def _significance_level(alpha):
     return value
 
 
+@cited_by("buccheri1983", "kerr2011")
 def z2n_local_threshold(alpha="0.1%", n_harmonics=1):
     """Return the local Z^2_n threshold for tail probability ``alpha``."""
     probability = _significance_level(alpha)
@@ -68,6 +73,7 @@ def z2n_local_threshold(alpha="0.1%", n_harmonics=1):
     return float(chi2.isf(probability, 2 * int(n_harmonics)))
 
 
+@cited_by("buccheri1983", "kerr2011")
 def z2n_global_threshold(alpha="0.1%", n_harmonics=1, n_trials=1):
     """Return the Z^2_n threshold after a Sidak trial correction."""
     probability = _significance_level(alpha)
@@ -80,6 +86,7 @@ def z2n_global_threshold(alpha="0.1%", n_harmonics=1, n_trials=1):
     return float(chi2.isf(local_probability, 2 * int(n_harmonics)))
 
 
+@cited_by("buccheri1983", "kerr2011")
 def estimate_z2n_trials(event_times, frequencies):
     """Roughly estimate the number of independent searched frequencies.
 
@@ -106,6 +113,7 @@ def estimate_z2n_trials(event_times, frequencies):
     return float(np.clip(len(frequency) / oversampling_factor, 1.0, len(frequency)))
 
 
+@cited_by("buccheri1983", "kerr2011", "huppenkothen2013")
 def z2n(event_times, frequencies=None, *, frequency_min=None, frequency_max=None,
         frequency_step=None, n_harmonics=1, t0=None, time_unit="unknown") -> Z2nResult:
     """Compute the event-based Z^2_n periodogram and analytic p-values.
@@ -141,6 +149,14 @@ def z2n(event_times, frequencies=None, *, frequency_min=None, frequency_max=None
     origin = float(events[0] if t0 is None else t0)
     if not np.isfinite(origin):
         raise ValueError("t0 must be finite")
+    warnings.warn(
+        "z2n global p-values use a uniform-phase chi-square null and an "
+        "approximate trial correction. For burst event sequences, calibrate "
+        "significance with event-level simulations preserving the rate, "
+        "exposure, background, and dead time.",
+        RuntimeWarning,
+        stacklevel=2,
+    )
     phase = 2.0 * np.pi * frequencies[:, None] * (events - origin)[None, :]
     statistic = np.zeros(len(frequencies), dtype=float)
     for harmonic in range(1, n_harmonics + 1):
@@ -164,6 +180,7 @@ def z2n(event_times, frequencies=None, *, frequency_min=None, frequency_max=None
 compute_z2n = z2n
 
 
+@cited_by("buccheri1983", "kerr2011", "huppenkothen2013")
 def find_z2n_peaks(result: Z2nResult, *, top_n=3, min_period=0.0,
                    prominence=None, distance=1, fit_width=5):
     """Find Z²_n frequency peaks using the shared periodogram detector."""

@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..results import JurkevichResult
+from ..references import cited_by
 from .peaks import find_periodogram_peaks
 
 __all__ = ["jurkevich", "compute_jurkevich", "find_jurkevich_peaks"]
@@ -36,6 +37,7 @@ def _period_grid(periods, t):
     return grid
 
 
+@cited_by("jurkevich1971")
 def jurkevich(time, values, periods, *, m=10, time_unit="unknown") -> JurkevichResult:
     """Compute the normalized Jurkevich within-phase variance.
 
@@ -76,6 +78,7 @@ def jurkevich(time, values, periods, *, m=10, time_unit="unknown") -> JurkevichR
 compute_jurkevich = jurkevich
 
 
+@cited_by("jurkevich1971")
 def find_jurkevich_peaks(result: JurkevichResult, *, top_n=3, min_period=0.0,
                           prominence=None, distance=1, fit_width=5):
     """Find the lowest Jurkevich variance minima using the shared peak logic."""

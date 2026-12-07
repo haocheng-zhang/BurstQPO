@@ -12,15 +12,20 @@ from scipy.stats import norm
 
 from .bayesian.gp import add_kernels, k_qpo, k_red_noise
 from .mcmc import MCMCResult
+from .results import NestedResult
 from .models import (
     add_mean_models,
     constant_background,
     ercod,
     fred,
+    gaussian,
     linear_background,
     polynomial_background,
+    background_function,
 )
 from .results import DCFResult, JurkevichResult, LombScargleResult, WWZResult
+from .references import ReferenceMixin
+from .references import cited_by
 
 __all__ = [
     "LightCurveSimulationResult",
@@ -35,6 +40,21 @@ _SIGMA_LEVELS = np.asarray([1.0, 2.0, 3.0])
 _SIGMA_PERCENTILES = 100.0 * norm.cdf(_SIGMA_LEVELS)
 
 
+class _CallableThreshold(np.ndarray):
+    """Array-compatible threshold that also supports a restricted search."""
+
+    def __new__(cls, values, callback):
+        output = np.asarray(values, dtype=float).view(cls)
+        output._callback = callback
+        return output
+
+    def __array_finalize__(self, source):
+        self._callback = getattr(source, "_callback", None)
+
+    def __call__(self, *, search_range=None):
+        return self._callback(search_range=search_range)
+
+
 def _npz_path(path):
     output = Path(path)
     if output.suffix.lower() != ".npz":
@@ -44,9 +64,13 @@ def _npz_path(path):
 
 
 def _load_posterior(posterior):
-    if isinstance(posterior, MCMCResult):
+    if isinstance(posterior, (MCMCResult, NestedResult)):
         return posterior
-    return MCMCResult.load_npz(posterior)
+    path = Path(posterior)
+    with np.load(path, allow_pickle=False) as data:
+        if "posterior_samples" in data.files:
+            return NestedResult.load_npz(path)
+    return MCMCResult.load_npz(path)
 
 
 def _random_generator(random_state):
@@ -99,6 +123,15 @@ def _observations(result, time, counts, errors):
 def _mean_from_metadata(metadata):
     name = metadata.get("name")
     indices = metadata.get("parameter_indices", ())
+    if isinstance(name, str) and name.startswith("background_"):
+        try:
+            degree = int(name.split("_", 1)[1])
+        except (ValueError, IndexError):
+            degree = -1
+        if degree >= 0:
+            return background_function(
+                degree, indices, time_origin=metadata.get("time_origin", 0.0)
+            )
     if name == "sum":
         terms = metadata.get("terms", ())
         if not terms:
@@ -106,6 +139,8 @@ def _mean_from_metadata(metadata):
         return add_mean_models(*(_mean_from_metadata(term) for term in terms))
     if name == "fred":
         return fred(indices)
+    if name == "gaussian":
+        return gaussian(indices)
     if name == "ercod":
         return ercod(indices)
     if name == "constant_background":
@@ -123,17 +158,20 @@ def _mean_from_metadata(metadata):
 
 
 def _kernel_from_metadata(metadata):
+    backend = metadata.get("backend", "dense")
     name = metadata.get("name")
     indices = metadata.get("parameter_indices", ())
     if name == "sum":
         terms = metadata.get("terms", ())
         if not terms:
             raise ValueError("kernel metadata contains an empty sum")
-        return add_kernels(*(_kernel_from_metadata(term) for term in terms))
+        return add_kernels(
+            *(_kernel_from_metadata(term) for term in terms), backend=backend
+        )
     if name == "red_noise":
-        return k_red_noise(indices)
+        return k_red_noise(indices, backend=backend)
     if name == "qpo":
-        return k_qpo(indices)
+        return k_qpo(indices, backend=backend)
     raise ValueError(
         f"cannot restore kernel {name!r} from posterior metadata; "
         "pass kernel_function explicitly"
@@ -180,7 +218,7 @@ def _reference_curve(result, time, mean_function, reference_mean, residual):
         return reference.copy()
     if not residual:
         return np.zeros_like(time)
-    if result.log_likelihood_values.size != result.n_samples:
+    if result.log_likelihood_values.size == 0:
         raise ValueError(
             "residual=True requires saved log-likelihood values or an explicit "
             "reference_mean"
@@ -200,7 +238,8 @@ def _draw_curve(rng, time, errors, theta, mean_function, kernel_function,
         raise ValueError("mean_function must return one finite value per time")
     latent = mean.copy()
     if kernel_function is not None:
-        covariance = np.asarray(kernel_function(time, theta), dtype=float)
+        from .bayesian.gp import _kernel_covariance
+        covariance = _kernel_covariance(time, theta, kernel_function)
         if covariance.shape != (time.size, time.size):
             raise ValueError("kernel_function returned a covariance with invalid shape")
         covariance = 0.5 * (covariance + covariance.T)
@@ -225,7 +264,8 @@ def _draw_curve(rng, time, errors, theta, mean_function, kernel_function,
 
 
 @dataclass(frozen=True)
-class LightCurveSimulationResult:
+class LightCurveSimulationResult(ReferenceMixin):
+    _reference_keys = ("vaughan2005", "vaughan2010", "phipson2010")
     time: np.ndarray
     values: np.ndarray
     sample_indices: np.ndarray
@@ -287,6 +327,7 @@ class LightCurveSimulationResult:
             )
 
 
+@cited_by("vaughan2005", "vaughan2010", "phipson2010")
 def simulate_light_curves(
     posterior,
     n_simulations,
@@ -301,8 +342,9 @@ def simulate_light_curves(
     reference_mean=None,
     random_state=None,
     save_path=None,
+    progress=True,
 ):
-    """Draw posterior-predictive binned light curves from an MCMC result."""
+    """Draw posterior-predictive binned light curves from MCMC or nested posterior samples."""
     result = _load_posterior(posterior)
     if int(n_simulations) != n_simulations or int(n_simulations) <= 0:
         raise ValueError("n_simulations must be a positive integer")
@@ -323,6 +365,11 @@ def simulate_light_curves(
             rng, time, errors, result.samples[index], mean_function,
             kernel_function, observation_sampler,
         ) - reference
+        interval = max(1, int(n_simulations) // 20)
+        if progress and ((row + 1) % interval == 0 or row + 1 == int(n_simulations)):
+            print(f"\r[GP simulation] {100.0 * (row + 1) / int(n_simulations):5.1f}%", end="", flush=True)
+    if progress:
+        print()
     output = LightCurveSimulationResult(
         time.copy(), curves, indices, result.samples[indices].copy(),
         errors.copy(), reference, bool(residual),
@@ -424,7 +471,8 @@ def _global_empirical_pvalues(observed, simulated_max):
 
 
 @dataclass(frozen=True)
-class PeakSignificance:
+class PeakSignificance(ReferenceMixin):
+    _reference_keys = ("vaughan2005", "vaughan2010", "phipson2010")
     index: int
     coordinate: float
     observed_statistic: float
@@ -437,7 +485,8 @@ class PeakSignificance:
 
 
 @dataclass(frozen=True)
-class SignificanceResult:
+class SignificanceResult(ReferenceMixin):
+    _reference_keys = ("vaughan2005", "vaughan2010", "phipson2010")
     coordinate: np.ndarray
     observed_statistic: np.ndarray
     simulated_statistic: np.ndarray
@@ -473,34 +522,81 @@ class SignificanceResult:
         percentile = 100.0 * norm.cdf(float(sigma))
         return np.nanpercentile(self.simulated_statistic, percentile, axis=0)
 
-    def global_threshold(self, sigma):
-        return float(np.nanpercentile(
-            self.simulated_max, 100.0 * norm.cdf(float(sigma))
-        ))
+    def global_threshold(self, sigma, *, search_range=None):
+        """Return a global threshold, optionally recalibrated in a range."""
+        if search_range is None:
+            maxima = self.simulated_max
+        else:
+            mask = _search_mask(self.coordinate, search_range)
+            maxima = np.nanmax(self.simulated_statistic[:, mask], axis=1)
+        if not np.any(np.isfinite(maxima)):
+            raise ValueError("no finite simulated statistic exists in search_range")
+        return float(np.nanpercentile(maxima, 100.0 * norm.cdf(float(sigma))))
+
+    def local_sigma(self, sigma):
+        """Return the local statistic threshold at an arbitrary sigma level."""
+        return self.local_threshold(sigma)
+
+    def global_sigma(self, sigma, *, search_range=None):
+        """Return the global threshold curve at an arbitrary sigma level."""
+        return np.full(
+            self.coordinate.shape,
+            self.global_threshold(sigma, search_range=search_range),
+            dtype=float,
+        )
+
+    @property
+    def local_significance_sigma(self):
+        """Convert local p-values to one-sided Gaussian sigma values."""
+        return norm.isf(self.local_pvalue)
+
+    @property
+    def global_significance_sigma(self):
+        """Convert global p-values to one-sided Gaussian sigma values."""
+        return norm.isf(self.global_pvalue)
 
     def _local_sigma(self, sigma):
         return self.local_sigma_thresholds[
             int(np.argmin(np.abs(self.sigma_levels - sigma)))
         ]
 
-    def _global_sigma(self, sigma):
+    def _global_sigma(self, sigma, *, search_range=None):
         value = self.global_sigma_thresholds[
             int(np.argmin(np.abs(self.sigma_levels - sigma)))
-        ]
-        return np.full(self.coordinate.shape, value, dtype=float)
+        ] if search_range is None else self.global_threshold(
+            sigma, search_range=search_range
+        )
+        return _CallableThreshold(
+            np.full(self.coordinate.shape, value, dtype=float),
+            lambda *, search_range=None: self.global_sigma(
+                sigma, search_range=search_range
+            ),
+        )
 
     @property
     def local_sigma1(self): return self._local_sigma(1.0)
     @property
+    def local_1sigma(self): return self.local_sigma1
+    @property
     def local_sigma2(self): return self._local_sigma(2.0)
+    @property
+    def local_2sigma(self): return self.local_sigma2
     @property
     def local_sigma3(self): return self._local_sigma(3.0)
     @property
+    def local_3sigma(self): return self.local_sigma3
+    @property
     def global_sigma1(self): return self._global_sigma(1.0)
+    @property
+    def global_1sigma(self): return self.global_sigma1
     @property
     def global_sigma2(self): return self._global_sigma(2.0)
     @property
+    def global_2sigma(self): return self.global_sigma2
+    @property
     def global_sigma3(self): return self._global_sigma(3.0)
+    @property
+    def global_3sigma(self): return self.global_sigma3
 
     def at(self, *, coordinate=None, index=None):
         if (coordinate is None) == (index is None):
@@ -637,6 +733,7 @@ class SignificanceResult:
 SignificanceResults = SignificanceResult
 
 
+@cited_by("vaughan2005", "vaughan2010", "phipson2010")
 def calculate_significance(
     posterior,
     method,
@@ -656,8 +753,14 @@ def calculate_significance(
     random_state=None,
     progress=True,
     save_path=None,
+    simulation_save_path=None,
 ):
-    """Calibrate local and global peak significance from an H0 posterior."""
+    """Calibrate local and global peak significance from an H0 posterior.
+
+    ``simulation_save_path`` optionally saves the same residual curves used
+    to calculate ``simulated_statistic`` as a ``LightCurveSimulationResult``
+    NPZ file.  When omitted, no simulated curve matrix is retained.
+    """
     if not callable(method):
         raise TypeError("method must be callable")
     if int(n_simulations) != n_simulations or int(n_simulations) <= 0:
@@ -690,6 +793,15 @@ def calculate_significance(
 
     rng, seed = _random_generator(random_state)
     simulated = np.full((int(n_simulations), coordinate.size), np.nan)
+    simulated_curves = None
+    simulated_indices = None
+    simulated_parameters = None
+    if simulation_save_path is not None:
+        simulated_curves = np.empty((int(n_simulations), time.size), dtype=float)
+        simulated_indices = np.empty(int(n_simulations), dtype=int)
+        simulated_parameters = np.empty(
+            (int(n_simulations), result.ndim), dtype=float
+        )
     interval = max(1, int(n_simulations) // 100)
     for row in range(int(n_simulations)):
         index = int(rng.integers(0, result.n_samples))
@@ -708,6 +820,10 @@ def calculate_significance(
                 "method returned a different coordinate grid for a simulation"
             )
         simulated[row] = score
+        if simulated_curves is not None:
+            simulated_curves[row] = curve
+            simulated_indices[row] = index
+            simulated_parameters[row] = result.samples[index]
         if progress and ((row + 1) % interval == 0 or row + 1 == n_simulations):
             print(
                 f"\rSignificance simulations: {row + 1}/{int(n_simulations)}",
@@ -720,6 +836,17 @@ def calculate_significance(
     if not np.any(valid_rows):
         raise RuntimeError("all simulated statistics are non-finite in search_range")
     simulated = simulated[valid_rows]
+    if simulated_curves is not None:
+        LightCurveSimulationResult(
+            time=time.copy(),
+            values=simulated_curves[valid_rows],
+            sample_indices=simulated_indices[valid_rows],
+            posterior_parameters=simulated_parameters[valid_rows],
+            errors=errors.copy(),
+            reference_mean=reference.copy(),
+            residual=bool(residual),
+            seed=seed,
+        ).save_npz(simulation_save_path)
     simulated_max = np.nanmax(simulated[:, mask], axis=1)
     local_p = _empirical_pvalues(observed, simulated)
     global_p = _global_empirical_pvalues(observed, simulated_max)

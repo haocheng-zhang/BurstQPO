@@ -113,6 +113,50 @@ def test_calculate_lsp_significance_and_query_round_trip(tmp_path):
     assert restored.at(index=peak.index).global_pvalue == peak.global_pvalue
 
 
+def test_significance_can_save_the_curves_used_for_calibration(tmp_path):
+    result = _h0_result()
+    significance = calculate_significance(
+        result,
+        method=lomb_scargle,
+        n_simulations=12,
+        method_kwargs={"frequencies": np.linspace(2.0, 10.0, 9)},
+        random_state=21,
+        progress=False,
+        simulation_save_path=tmp_path / "calibration_curves",
+    )
+
+    simulations = LightCurveSimulationResult.load_npz(
+        tmp_path / "calibration_curves.npz"
+    )
+    assert simulations.n_simulations == significance.n_simulations_completed
+    np.testing.assert_allclose(
+        simulations.reference_mean, significance.reference_mean
+    )
+    assert simulations.residual is True
+    assert simulations.values.shape[0] == significance.simulated_statistic.shape[0]
+    np.testing.assert_allclose(significance.local_1sigma, significance.local_sigma1)
+    np.testing.assert_allclose(significance.global_3sigma, significance.global_sigma3)
+    np.testing.assert_allclose(
+        significance.local_sigma(2.0), significance.local_sigma2
+    )
+    np.testing.assert_allclose(
+        significance.global_sigma(2.0), significance.global_sigma2
+    )
+    assert callable(significance.global_1sigma)
+    restricted = significance.global_1sigma(search_range=(4.0, 8.0))
+    assert restricted.shape == significance.coordinate.shape
+    for row, curve in enumerate(simulations.values):
+        curve_result = lomb_scargle(
+            simulations.time,
+            curve,
+            uncertainty=simulations.errors,
+            frequencies=np.linspace(2.0, 10.0, 9),
+        )
+        np.testing.assert_allclose(
+            curve_result.power, significance.simulated_statistic[row]
+        )
+
+
 def test_custom_statistic_extractor_is_supported():
     result = _h0_result()
 
@@ -222,3 +266,15 @@ def test_at_rejects_out_of_range_coordinate():
     )
     with pytest.raises(ValueError, match="outside"):
         significance.at(coordinate=5.0)
+
+
+def test_multiple_gaussian_metadata_restores_after_npz(tmp_path):
+    from burstqpo.models import gaussian
+    result = _h0_result()
+    mean = add_mean_models(gaussian((0, 1, 2)), gaussian((3, 4, 5)))
+    result.model_metadata["mean_function"] = mean.metadata
+    path = result.save_npz(tmp_path / "gaussians.npz")
+    automatic = simulate_light_curves(path, 3, random_state=17)
+    explicit = simulate_light_curves(path, 3, mean_function=mean, random_state=17)
+    np.testing.assert_allclose(automatic.light_curves, explicit.light_curves)
+    np.testing.assert_allclose(automatic.reference_mean, explicit.reference_mean)

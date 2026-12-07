@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..results import DCFResult
+from ..references import cited_by
 from .peaks import find_periodogram_peaks
 
 __all__ = ["dcf", "compute_dcf", "find_dcf_peaks"]
@@ -26,6 +27,7 @@ def _clean_inputs(time, values):
     return t, y
 
 
+@cited_by("edelson1988")
 def dcf(time, values, delta_tau, c, max_tau, *, time_unit="unknown") -> DCFResult:
     """Compute the Edelson--Krolik discrete autocorrelation function.
 
@@ -55,7 +57,11 @@ def dcf(time, values, delta_tau, c, max_tau, *, time_unit="unknown") -> DCFResul
         pair_count[index] = len(selected)
         if len(selected) > 1:
             correlation[index] = np.mean(selected)
-            error[index] = np.sqrt(np.sum((selected - correlation[index]) ** 2)) / (len(selected) - 1)
+            # Standard error of the mean UDCF, as in Edelson & Krolik (1988).
+            error[index] = np.sqrt(
+                np.sum((selected - correlation[index]) ** 2)
+                / (len(selected) * (len(selected) - 1))
+            )
     return DCFResult(
         t, y, lag, correlation, error, pair_count, delta_tau, c, max_tau,
         str(time_unit), float(t[0]), len(t), std,
@@ -65,10 +71,10 @@ def dcf(time, values, delta_tau, c, max_tau, *, time_unit="unknown") -> DCFResul
 compute_dcf = dcf
 
 
-def _fwhm_error(lag, correlation, index):
+def _peak_widths(lag, correlation, index):
     peak = correlation[index]
     if not np.isfinite(peak) or peak <= 0:
-        return np.nan
+        return np.nan, np.nan
     half = peak / 2.0
     left = index
     while left > 0 and np.isfinite(correlation[left - 1]) and correlation[left - 1] > half:
@@ -77,13 +83,25 @@ def _fwhm_error(lag, correlation, index):
     while right < len(correlation) - 1 and np.isfinite(correlation[right + 1]) and correlation[right + 1] > half:
         right += 1
     if right == left:
-        return 2.0 * (lag[1] - lag[0]) if len(lag) > 1 else np.nan
-    return 0.5 * (lag[right] - lag[left])
+        fwhm = 2.0 * (lag[1] - lag[0]) if len(lag) > 1 else np.nan
+    else:
+        fwhm = lag[right] - lag[left]
+    return float(fwhm), float(0.5 * fwhm) if np.isfinite(fwhm) else np.nan
 
 
+def _fwhm_error(lag, correlation, index):
+    """Return the full width at half maximum for one sampled peak."""
+    return _peak_widths(lag, correlation, index)[0]
+
+
+@cited_by("edelson1988")
 def find_dcf_peaks(result: DCFResult, *, top_n=3, min_period=0.0,
                    prominence=None, distance=1):
-    """Find positive DCF peaks and estimate their lag uncertainty by FWHM."""
+    """Find positive DCF peaks and report sampled FWHM and HWHM widths.
+
+    ``lag_err`` and ``period_err`` are retained for compatibility and equal
+    HWHM. They are width descriptors, not statistical 1-sigma errors.
+    """
     lag, correlation = result.lag, result.correlation
     candidates = find_periodogram_peaks(
         lag, correlation, top_n=top_n, min_period=min_period,
@@ -92,10 +110,11 @@ def find_dcf_peaks(result: DCFResult, *, top_n=3, min_period=0.0,
     output = []
     for candidate in candidates:
         index = candidate["index"]
-        uncertainty = _fwhm_error(lag, correlation, index)
+        fwhm, hwhm = _peak_widths(lag, correlation, index)
         output.append({
-            "lag": float(lag[index]), "lag_err": float(uncertainty),
-            "period": float(lag[index]), "period_err": float(uncertainty),
+            "lag": float(lag[index]), "lag_err": float(hwhm),
+            "period": float(lag[index]), "period_err": float(hwhm),
+            "fwhm": float(fwhm), "hwhm": float(hwhm),
             "correlation": float(correlation[index]),
             "power": float(correlation[index]), "index": int(index),
         })

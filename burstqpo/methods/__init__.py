@@ -5,3 +5,4 @@ from .lomb_scargle import *
 from .jurkevich import *
 from .dcf import *
 from .z2n import *
+from .hht import *

@@ -6,6 +6,8 @@ BurstQPO 是一个面向伽马射线暴（Gamma-Ray Burst, GRB）及其他瞬变
 
 想逐个了解函数、参数、返回值和完整分析流程，请阅读[详细使用指南](docs/USER_GUIDE.md)。
 
+`docs/USER_GUIDE.md` 是本项目唯一完整的用户说明文档；公开 API 的任何新增或变更都必须同步更新对应章节、示例和 API 索引。维护流程见仓库根目录的 `AGENTS.md`，自动覆盖检查位于 `tests/test_documentation.py`。
+
 ## 功能
 
 | 方法 | 入口 | 适用数据 | 主要输出 |
@@ -15,11 +17,16 @@ BurstQPO 是一个面向伽马射线暴（Gamma-Ray Burst, GRB）及其他瞬变
 | Jurkevich | `jurkevich` | 光变曲线 | 周期与归一化方差 |
 | Discrete Correlation Function | `dcf` | 光变曲线 | 时延、自相关与误差 |
 | $Z_n^2$ | `z2n` | 未分箱事件到达时刻 | $Z_n^2$、局部与近似全局 p 值 |
-| GP + MCMC | `run_mcmc` | 带测量误差的光变曲线 | 后验样本、诊断量、QPO 重建 |
-| Nested sampling | `calculate_log_evidence` | H0/H1 贝叶斯模型 | log-evidence 与 Bayes factor |
+| Hilbert-Huang Transform | `hht` | 均匀采样非线性、非平稳序列 | EMD/CEEMDAN、IMF、瞬时频率与 Hilbert 谱 |
+| Parameter-optimized HHT | `phht` | 均匀采样天文光变曲线 | 按正交性优化的 CEEMDAN、Hilbert 谱 |
+| 脉冲均值模型 | `gaussian_model` / `gaussian`、FRED、ERCOD、`add_mean_models` | 单峰或多峰光变曲线 | 模型求值、任意多高斯叠加与背景组合（指南第 8、19.14 节） |
+| GP 拟合 | `gp_fit` | 带测量误差的光变曲线 | MCMC 或 nested 后验 |
+| GP 模型比较 | `gp_compare` | H0/H1 贝叶斯模型 | log-evidence、Bayes factor、后验 |
 | 后验预测显著性 | `calculate_significance` | 无 QPO 的 H0 后验 | 模拟标定的局部/全局显著性 |
 
-所有周期搜索接口都返回结果对象。结果对象可用于寻找候选峰、绘图，并通过 `save_npz()` / `load_npz()` 保存和恢复。
+所有周期搜索接口都返回结果对象。结果对象可用于寻找候选峰、绘图，并通过 `save_npz()` / `load_npz()` 保存和恢复；HHT/PHHT 结果可使用 `result.plot_hht()` 生成简洁的振幅着色 Hilbert 时频图，也可以用 `show_signal=True` 同时查看信号和 IMF 分量。
+
+算法入口和结果对象都带有离线参考文献元信息。例如 `lsp.references()` 返回结构化 `Reference` 记录，`lsp.cite(style="bibtex")` 生成 BibTeX，`lsp.refer_paper()` 是兼容别名。实际 GRB/burst 结论仍应报告完整的 H0 模拟、曝光/GTI、背景和死时间处理；默认 `Z_n^2` 全局 p 值只是近似校正。
 
 ## 安装
 
@@ -37,7 +44,7 @@ WWZ 可选用 Numba 加速；开发环境可同时安装测试依赖：
 python -m pip install -e ".[accelerated,dev]"
 ```
 
-核心依赖包括 NumPy、SciPy、Matplotlib、Astropy、emcee 和 dynesty。
+核心依赖包括 NumPy、SciPy、Matplotlib、Astropy、emcee、dynesty、celerite2 和 EMD-signal。EMD-signal 提供 HHT/PHHT 使用的 PyEMD EMD 与 CEEMDAN 引擎。
 
 ## 快速开始
 
@@ -87,7 +94,9 @@ restored = LombScargleResult.load_npz("lomb_scargle.npz")
 | [`examples/jurkevich_tutorial.py`](examples/jurkevich_tutorial.py) | Jurkevich 周期搜索 |
 | [`examples/dcf_tutorial.py`](examples/dcf_tutorial.py) | DCF 自相关搜索 |
 | [`examples/z2n_tutorial.py`](examples/z2n_tutorial.py) | 事件序列的 $Z_n^2$ 搜索与解析显著性 |
+| [`examples/hht_tutorial.py`](examples/hht_tutorial.py) | EMD、CEEMDAN、HHT 与 PHHT |
 | [`examples/gp_mcmc_tutorial.py`](examples/gp_mcmc_tutorial.py) | GP、MCMC、nested sampling 与 H0/H1 比较 |
+| [`examples/gp_celerite_tutorial.py`](examples/gp_celerite_tutorial.py) | celerite GP、nested H0/H1 比较与后验预测 |
 | [`examples/lsp_significance_tutorial.py`](examples/lsp_significance_tutorial.py) | LSP 后验预测显著性标定 |
 
 例如：
@@ -101,25 +110,20 @@ python examples/z2n_tutorial.py
 
 ## GP 与 MCMC
 
-贝叶斯组件位于 `burstqpo.bayesian`。内置均值模型包括 FRED、ERCOD 以及常数、线性和多项式背景；协方差核包括红噪声核和指数阻尼余弦 QPO 核。
+贝叶斯组件位于 `burstqpo.bayesian`，核函数单独位于 `burstqpo.kernels`。使用 `gp_fit` 拟合单个 GP、`gp_compare` 比较 H0/H1，并用 `red_noise_kernels`、`qpo_kernels`、`sum_kernels` 构造核；`backend="celerite"` 使用 celerite2 加速，`backend="dense"` 保持矩阵实现。比较结果支持 `plot_h0`、`plot_h1`、`plot_h0h1` 和两个 posterior corner 图方法。耗时采样和后验预测默认显示进度条，可通过 `progress=False` 关闭。
 
 ```python
-from burstqpo.bayesian import (
-    add_kernels,
-    gp_log_likelihood,
-    k_qpo,
-    k_red_noise,
-    set_prior,
-)
+from burstqpo.bayesian import gp_likelihood, gp_fit, gp_compare, set_prior
+from burstqpo.kernels import qpo_kernels, red_noise_kernels, sum_kernels
 from burstqpo.mean_model import add_mean_models, constant_background, fred
 
 mean_function = add_mean_models(
     fred(parameter_indices=(0, 1, 2, 3, 4)),
     constant_background(parameter_index=5),
 )
-red_kernel = k_red_noise(parameter_indices=(6, 7))
-qpo_kernel = k_qpo(parameter_indices=(8, 9, 10))
-kernel_function = add_kernels(red_kernel, qpo_kernel)
+red_kernel = red_noise_kernels(parameter_indices=(6, 7))
+qpo_kernel = qpo_kernels(parameter_indices=(8, 9, 10))
+kernel_function = sum_kernels(red_kernel, qpo_kernel)
 
 model_group = {
     "mean_function": mean_function,
@@ -158,10 +162,13 @@ print(result.posterior_1sigma)
 print(result.maximum_log_likelihood, result.aic, result.bic)
 
 result.plot_corner(save_path="posterior_corner.png")
+fit_figure, (fit_axis, residual_axis) = result.plot_fit(
+    components="auto", save_path="posterior_fit.png",
+)
 restored = MCMCResult.load_npz("posterior.npz")
 ```
 
-`MCMCResult` 还提供 `summary()`、最大后验/最大似然参数、`qpo_summary()` 和 `predict_qpo()`。其中 `maximum_log_likelihood` 是保留链样本中的最大似然值，并非额外的连续优化结果。
+`MCMCResult` 和 `NestedResult` 提供 `.posterior.frequency` 的属性式边际摘要、`.map.frequency` / `.mle.frequency` 点估计、`gp_predict_qpo()` 和 `.plot_fit()`。拟合图可从已保存元数据恢复受支持的均值模型并自动绘制组合分量，同时给出标准化残差。其中最大似然值是保留样本中的最大值，并非额外的连续优化结果。
 
 ### Bayesian evidence
 
@@ -199,18 +206,7 @@ bf10 = bayes_factor(logz_h1, logz_h0, log_input=True)
 
 ```python
 from burstqpo import lsp
-from burstqpo.significance import (
-    SignificanceResult,
-    calculate_significance,
-    simulate_light_curves,
-)
-
-simulations = simulate_light_curves(
-    "fred_red_noise_h0.npz",
-    n_simulations=1000,
-    random_state=42,
-    save_path="simulated_lc.npz",
-)
+from burstqpo.significance import SignificanceResult, calculate_significance
 
 significance = calculate_significance(
     "fred_red_noise_h0.npz",
@@ -224,6 +220,7 @@ significance = calculate_significance(
     n_simulations=10000,
     random_state=42,
     save_path="lsp_significance.npz",
+    simulation_save_path="simulated_lc.npz",
 )
 
 peak_index = int(significance.observed_statistic.argmax())

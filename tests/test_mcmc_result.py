@@ -8,6 +8,7 @@ import matplotlib.pyplot as plt
 from burstqpo import MCMCResult
 from burstqpo.bayesian.gp import add_kernels, k_qpo, k_red_noise
 from burstqpo.mcmc import run_mcmc
+from burstqpo.models import add_mean_models, gaussian
 
 
 def _result():
@@ -28,7 +29,8 @@ def _result():
 def test_mcmc_result_exposes_posterior_and_diagnostics():
     result = _result()
 
-    np.testing.assert_array_equal(result.posterior, result.samples)
+    assert result.posterior.alpha == pytest.approx((2.0, -1.36538, 1.36538))
+    np.testing.assert_array_equal(result.posterior_samples, result.samples)
     np.testing.assert_array_equal(result.posterior_samples, result.samples)
     np.testing.assert_array_equal(result.log_prob, result.log_probability)
     np.testing.assert_array_equal(result.acceptance, result.acceptance_fraction)
@@ -39,6 +41,8 @@ def test_mcmc_result_exposes_posterior_and_diagnostics():
     assert result.posterior_means == {"alpha": 2.0, "beta": 3.0}
     assert result.maximum_log_posterior == pytest.approx(-0.25)
     assert result.maximum_log_likelihood == pytest.approx(0.05)
+    assert result.map.beta == pytest.approx(5.0)
+    assert result.mle.beta == pytest.approx(5.0)
     np.testing.assert_array_equal(result.maximum_likelihood_sample, [4.0, 5.0])
     assert result.aic == pytest.approx(3.9)
     assert result.bic == pytest.approx(2 * np.log(10) - 0.1)
@@ -112,15 +116,17 @@ def test_mcmc_result_corner_plot_and_qpo_summary(tmp_path):
     )
 
     qpo = result.qpo_posterior()
-    np.testing.assert_allclose(qpo["frequency"], [4.0, 8.0, 16.0])
-    np.testing.assert_allclose(qpo["period"], [0.25, 0.125, 0.0625])
+    np.testing.assert_allclose(qpo.frequency, [4.0, 8.0, 16.0])
+    np.testing.assert_allclose(qpo.period, [0.25, 0.125, 0.0625])
     np.testing.assert_allclose(
-        qpo["quality_factor"], np.pi * qpo["frequency"] / qpo["decay_rate"]
+        qpo.quality_factor, np.pi * qpo.frequency / qpo.decay_rate
     )
-    assert set(result.qpo_summary()) == {
+    assert set(vars(result.posterior)) >= {
         "amplitude", "decay_rate", "frequency", "period",
         "damping_time", "coherence_cycles", "quality_factor",
     }
+    assert result.posterior.frequency[0] > 0.0
+    assert result.map.frequency > 0.0
 
     figure, axes = result.plot_corner(
         parameters=("log_a_qpo", "log_f_qpo"),
@@ -130,6 +136,126 @@ def test_mcmc_result_corner_plot_and_qpo_summary(tmp_path):
     assert axes.shape == (2, 2)
     assert (tmp_path / "corner.png").exists()
     plt.close(figure)
+
+
+def test_mcmc_plot_fit_rebuilds_model_and_components_from_metadata(tmp_path):
+    samples = np.array([
+        [2.0, 0.0, 0.4, 1.0, 0.8, 0.6],
+        [2.2, 0.02, 0.42, 0.9, 0.82, 0.62],
+        [1.8, -0.02, 0.38, 1.1, 0.78, 0.58],
+    ])
+    mean = add_mean_models(gaussian((0, 1, 2)), gaussian((3, 4, 5)))
+    time = np.linspace(-1.0, 2.0, 20)
+    errors = np.full(time.size, 0.1)
+    counts = mean(time, samples[0]) + 0.03
+    result = MCMCResult(
+        samples=samples,
+        log_probability=np.array([-2.0, -1.0, -3.0]),
+        acceptance_fraction=np.array([0.4, 0.5]),
+        autocorrelation_time=np.full(samples.shape[1], np.nan),
+        parameter_names=("a1", "mu1", "sigma1", "a2", "mu2", "sigma2"),
+        model_metadata={"mean_function": mean.metadata},
+        time=time,
+        counts=counts,
+        errors=errors,
+    )
+
+    figure, (fit_axis, residual_axis) = result.plot_fit(
+        display_offset=0.25,
+        background=np.linspace(0.1, 0.2, time.size),
+        background_error=np.full(time.size, 0.02),
+        save_path=tmp_path / "fit.png",
+        random_state=4,
+    )
+
+    assert (tmp_path / "fit.png").exists()
+    assert {line.get_label() for line in fit_axis.lines} >= {
+        "gaussian", "gaussian 2", "posterior median curve", "MAP curve",
+        "background",
+    }
+    assert any(
+        collection.get_label() == r"background $\pm 1\sigma$"
+        for collection in fit_axis.collections
+    )
+    residual_line = next(
+        line for line in residual_axis.lines
+        if line.get_drawstyle() == "steps-mid"
+    )
+    assert residual_line.get_ydata().shape == time.shape
+    assert np.all(np.isfinite(residual_line.get_ydata()))
+    plt.close(figure)
+
+    figure, (fit_axis, _) = result.plot_fit(
+        background=np.linspace(0.1, 0.2, time.size),
+        background_error=np.full(time.size, 0.02),
+        show_background=False,
+    )
+    assert "background" not in {line.get_label() for line in fit_axis.lines}
+    assert not any(
+        collection.get_label() == r"background $\pm 1\sigma$"
+        for collection in fit_axis.collections
+    )
+    plt.close(figure)
+
+
+def test_mcmc_plot_fit_accepts_custom_model_and_optional_residual():
+    time = np.linspace(0.0, 1.0, 8)
+    samples = np.array([[1.0], [1.1], [0.9]])
+    result = MCMCResult(
+        samples=samples,
+        log_probability=np.array([-1.0, -0.5, -2.0]),
+        acceptance_fraction=np.array([0.5, 0.5]),
+        autocorrelation_time=np.array([np.nan]),
+        time=time,
+        counts=np.ones_like(time),
+        errors=np.full_like(time, 0.1),
+    )
+    figure, axis = result.plot_fit(
+        lambda t, theta: np.full_like(t, theta[0]),
+        components=None,
+        show_residual=False,
+    )
+    fit_axis, residual_axis = axis
+    assert fit_axis.get_xlabel() == "time"
+    assert residual_axis is None
+    plt.close(figure)
+
+
+def test_mcmc_plot_fit_accepts_external_axes():
+    time = np.linspace(0.0, 1.0, 8)
+    result = MCMCResult(
+        samples=np.array([[1.0], [1.1], [0.9]]),
+        log_probability=np.array([-1.0, -0.5, -2.0]),
+        acceptance_fraction=np.array([0.5, 0.5]),
+        autocorrelation_time=np.array([np.nan]),
+        time=time,
+        counts=np.ones_like(time),
+        errors=np.full_like(time, 0.1),
+    )
+    figure, (fit_axis, residual_axis) = plt.subplots(2, 1)
+    returned_figure, returned_axes = result.plot_fit(
+        lambda t, theta: np.full_like(t, theta[0]),
+        components=None,
+        ax=fit_axis,
+        residual_ax=residual_axis,
+    )
+    assert returned_figure is figure
+    assert returned_axes == (fit_axis, residual_axis)
+    plt.close(figure)
+
+
+def test_mcmc_plot_fit_requires_explicit_model_for_unsupported_metadata():
+    result = MCMCResult(
+        samples=np.ones((2, 1)),
+        log_probability=np.zeros(2),
+        acceptance_fraction=np.array([0.5, 0.5]),
+        autocorrelation_time=np.array([np.nan]),
+        time=np.array([0.0, 1.0]),
+        counts=np.array([1.0, 1.0]),
+        errors=np.array([0.1, 0.1]),
+    )
+    with pytest.raises(ValueError, match="mean_function is required"):
+        result.plot_fit()
 
 
 def test_mcmc_result_predicts_latent_qpo_component():
@@ -147,7 +273,7 @@ def test_mcmc_result_predicts_latent_qpo_component():
     red = k_red_noise((0, 1))
     qpo = k_qpo((0, 1, 2))
     total = add_kernels(red, qpo)
-    prediction = result.predict_qpo(
+    prediction = result.gp_predict_qpo(
         time,
         counts,
         errors,
@@ -155,12 +281,12 @@ def test_mcmc_result_predicts_latent_qpo_component():
         total,
         qpo,
     )
-    assert prediction["time"].shape == time.shape
-    assert prediction["mean"].shape == time.shape
-    assert prediction["std"].shape == time.shape
-    assert prediction["covariance"].shape == (time.size, time.size)
-    assert np.all(np.isfinite(prediction["mean"]))
-    assert np.all(prediction["std"] >= 0.0)
+    assert prediction.time.shape == time.shape
+    assert prediction.mean.shape == time.shape
+    assert prediction.std.shape == time.shape
+    assert prediction.covariance.shape == (time.size, time.size)
+    assert np.all(np.isfinite(prediction.mean))
+    assert np.all(prediction.std >= 0.0)
 
 
 def test_run_mcmc_returns_result_and_saves_it(monkeypatch, tmp_path):
@@ -177,6 +303,7 @@ def test_run_mcmc_returns_result_and_saves_it(monkeypatch, tmp_path):
             self.blobs_dtype = blobs_dtype
 
         def run_mcmc(self, walkers, n_steps, progress=False):
+            assert progress is True
             self.walkers = walkers
             self.n_steps = n_steps
 

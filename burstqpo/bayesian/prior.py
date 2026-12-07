@@ -1,6 +1,7 @@
 """Prior builders for Bayesian fitting."""
 
 import numpy as np
+from ..references import cited_by
 
 __all__ = ["set_prior"]
 
@@ -11,6 +12,7 @@ def _json_value(value):
     return value
 
 
+@cited_by("vaughan2010")
 def set_prior(prior_specs, constraints=()):
     """Build a log-prior callable and attach inspectable metadata.
 
@@ -79,6 +81,9 @@ def set_prior(prior_specs, constraints=()):
         return total
 
     log_prior.metadata = metadata
+    # nested sampling 需要先知道 unit-cube 的维数；显式保存它，避免
+    # 通过调用 prior_transform 猜测维数而触发严格输入检查。
+    log_prior.ndim = len(prior_specs)
     if not constraints and all(not callable(spec) for spec in prior_specs):
         def prior_transform(unit_cube):
             unit_cube = np.asarray(unit_cube, dtype=float)
