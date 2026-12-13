@@ -178,13 +178,13 @@ def _kernel_from_metadata(metadata):
     )
 
 
-def _contains_qpo(metadata):
+def _contains_kernel(metadata, name):
     if isinstance(metadata, dict):
-        return metadata.get("name") == "qpo" or any(
-            _contains_qpo(value) for value in metadata.values()
+        return metadata.get("name") == name or any(
+            _contains_kernel(value, name) for value in metadata.values()
         )
     if isinstance(metadata, (list, tuple)):
-        return any(_contains_qpo(value) for value in metadata)
+        return any(_contains_kernel(value, name) for value in metadata)
     return False
 
 
@@ -208,6 +208,34 @@ def _resolve_models(result, mean_function, kernel_function):
     if kernel_function is not None and not callable(kernel_function):
         raise TypeError("kernel_function must be callable or None")
     return mean_function, kernel_function
+
+
+def _print_significance_simulation_model(
+    kernel_function, kernel_metadata, observation_sampler
+):
+    if kernel_function is None:
+        kernel_message = "H0 has no red-noise kernel."
+        gp_step = ""
+    else:
+        if _contains_kernel(kernel_metadata, "red_noise"):
+            kernel_message = "H0 includes a red-noise kernel."
+        else:
+            kernel_message = (
+                "H0 uses a custom kernel. Its red-noise content could not be confirmed."
+            )
+        gp_step = ", adds a Gaussian process draw using the kernel covariance"
+    if observation_sampler is None:
+        observation_step = (
+            "adds independent Gaussian measurement noise with standard deviations from errors"
+        )
+    else:
+        observation_step = "uses the custom observation_sampler to generate observations"
+    print(
+        f"Significance simulation model. {kernel_message} "
+        f"Each simulation draws a parameter vector from the H0 posterior, evaluates the mean trend"
+        f"{gp_step}, and then {observation_step}.",
+        flush=True,
+    )
 
 
 def _reference_curve(result, time, mean_function, reference_mean, residual):
@@ -757,6 +785,9 @@ def calculate_significance(
 ):
     """Calibrate local and global peak significance from an H0 posterior.
 
+    The simulation model is printed once before sampling, even when
+    ``progress=False``.
+
     ``simulation_save_path`` optionally saves the same residual curves used
     to calculate ``simulated_statistic`` as a ``LightCurveSimulationResult``
     NPZ file.  When omitted, no simulated curve matrix is retained.
@@ -767,7 +798,7 @@ def calculate_significance(
         raise ValueError("n_simulations must be a positive integer")
     result = _load_posterior(posterior)
     kernel_metadata = result.model_metadata.get("kernel_function", {})
-    if _contains_qpo(kernel_metadata):
+    if _contains_kernel(kernel_metadata, "qpo"):
         raise ValueError(
             "significance calibration requires a null-model posterior without "
             "a QPO kernel"
@@ -776,7 +807,8 @@ def calculate_significance(
     mean_function, kernel_function = _resolve_models(
         result, mean_function, kernel_function
     )
-    if _contains_qpo(getattr(kernel_function, "metadata", {})):
+    resolved_kernel_metadata = getattr(kernel_function, "metadata", {})
+    if _contains_kernel(resolved_kernel_metadata, "qpo"):
         raise ValueError(
             "significance calibration requires a null-model kernel without QPO"
         )
@@ -802,6 +834,9 @@ def calculate_significance(
         simulated_parameters = np.empty(
             (int(n_simulations), result.ndim), dtype=float
         )
+    _print_significance_simulation_model(
+        kernel_function, resolved_kernel_metadata, observation_sampler
+    )
     interval = max(1, int(n_simulations) // 100)
     for row in range(int(n_simulations)):
         index = int(rng.integers(0, result.n_samples))

@@ -1328,11 +1328,19 @@ global_pvalue(f) = (模拟曲线最大 score >= 观测 score 的数量 + 1) / (�
 | `statistic_extractor` | 自定义方法时提供 `result -> (coordinate, score)`；score 越大越显著。内置结果可自动提取。 |
 | `residual`、`reference_mean` | 与 `simulate_light_curves` 相同；默认 `residual=True`，并使用 H0 最高 likelihood 的固定均值，确保观测和模拟采用同一基线。 |
 | `search_range` | `(minimum, maximum)`，只在这个坐标范围内取模拟最大值做全局校正；超出范围的 global p 值为 NaN。 |
-| `progress` | 是否打印每 1% 的模拟进度。 |
+| `progress` | 是否打印每 1% 的模拟进度。设为 `False` 时仍会打印一次 H0 模拟模型说明。 |
 | `simulation_save_path` | 可选 NPZ 路径；保存本次显著性计算实际使用的模拟曲线、后验样本索引和参数。省略时不保存模拟曲线。 |
 | 其余数据/模型/随机参数 | 含义与 `simulate_light_curves` 相同。 |
 
 **重要保护：** 如果 posterior 的 kernel 元数据含 QPO 核，或显式 `kernel_function` 含 QPO，函数会拒绝执行。显著性零假设必须是无 QPO 的 H0。
+
+模拟开始前，函数会用 `print` 输出一行英文说明。说明以本次解析后实际使用的核为准，包括显式传入的 `kernel_function`。每条曲线先从 H0 后验抽取一组参数，再用均值模型生成趋势。
+
+- **识别到红噪声核**（包括组合核中的 `red_noise` 分量）。提示 `H0 includes a red-noise kernel.`，并说明将按核协方差抽取高斯过程并加到趋势上。
+- **没有任何核**。提示 `H0 has no red-noise kernel.`，直接对趋势应用观测采样。
+- **自定义核的元数据未标识红噪声**。提示无法确认是否包含红噪声，模拟仍按该核的协方差抽取高斯过程。
+
+有核时，观测采样作用在加上高斯过程后的曲线上。默认给每个观测点加入独立的零均值高斯测量噪声，标准差为该点的 `errors`。如果显式提供 `observation_sampler`，说明会标明由该函数生成观测值。
 
 返回 `SignificanceResult`：
 
@@ -1625,7 +1633,7 @@ print(nested.map.frequency, nested.mle.frequency)
 | `run_mcmc(...)` / `gp_fit(...)` | `MCMCResult.load_npz(path)` | `.samples`、`.posterior`、`.map`、`.mle`、`.parameter(name)`、`.gp_predict_qpo()`、`.plot_corner()` |
 | `run_nested(...)` / `gp_compare(...)` 中的 nested 结果 | `NestedResult.load_npz(path)` | `.posterior_samples`、`.posterior`、`.map`、`.mle`、`.parameter(name)`、`.gp_predict_qpo()`、`.plot_corner()` |
 | `gp_compare(..., output_dir=...)` 的比较摘要 | `json.load("gp_comparison.json")`，并分别用 `NestedResult.load_npz("h0_nested.npz")` / `NestedResult.load_npz("h1_nested.npz")` | JSON 中的 `logz_h0`、`logz_h1`、`log_bf10`、`bf10`；H0/H1 的全部 `NestedResult` 属性。`GPComparisonResult` 本身没有 NPZ 加载器。 |
-| `calculate_significance(...)` | `SignificanceResult.load_npz(path)` | `.coordinate`、`.local_pvalue`、`.global_pvalue`、`.at(index=...)`、`.plot()` |
+| `calculate_significance(...)`（模拟前打印 H0 核与观测采样说明） | `SignificanceResult.load_npz(path)` | `.coordinate`、`.local_pvalue`、`.global_pvalue`、`.at(index=...)`、`.plot()` |
 | `simulate_light_curves(...)` | `LightCurveSimulationResult.load_npz(path)` | `.time`、`.values`/`.light_curves`、`.statistics`、`.sample_indices` |
 
 结果对象是不可变 dataclass，加载后不能重新绑定字段；数组本身仍是可变 NumPy 数组。若要避免后续处理意外改变已保存结果，请先复制数组。`metadata` 只包含轻量参数，不会替代 NPZ 中的大数组。
@@ -2246,6 +2254,7 @@ sim = simulate_light_curves(
 print(sim.residuals.shape, sim.n_simulations)
 sim_restored = LightCurveSimulationResult.load_npz("out/simulated.npz")
 
+# 模拟开始前会打印 H0 包含红噪声核，以及默认测量噪声的来源。
 sig = calculate_significance(
     h0_posterior, method=lsp, n_simulations=1000,
     method_kwargs={"frequencies": result.frequency, "mode": "auto"},
@@ -2443,7 +2452,7 @@ posterior.save_npz("out/two_gaussians.npz")
 | burstqpo/mcmc.py、bayesian/mcmc.py | MCMC、MCMCResult、兼容别名 | 第 9.7–9.8、19.8 |
 | burstqpo/bayesian/evidence.py | evidence、nested、BF10 和进度显示 | 第 10、19.9 |
 | burstqpo/bayesian/inference.py | GP 拟合、H0/H1 比较和具名比较结果 | 第 9.6–9.7、19.9 |
-| burstqpo/significance.py | GP 后验模拟进度、显著性和结果对象 | 第 11、19.10 |
+| burstqpo/significance.py | GP 后验模拟进度、H0 模拟模型提示、显著性和结果对象 | 第 11、19.10 |
 | burstqpo/references.py | Reference 注册表和 citation API | 第 2.4、19.13 |
 | burstqpo/visualization.py | 周期图和 Lomb–Scargle 峰标注/图例模式、WWZ 线性/对数功率映射和色条选项、MCMC corner/拟合残差、GP 拟合和 H0/H1 对照绘图入口 | 第 12、12.3、19.1、19.2、19.11 |
 | burstqpo/results.py | 周期图/HHT/MCMC/Nested 结果字段、保存、拟合残差绘图、GP 后验预测与进度条 | 第 4.7、6、9.10–9.13、10.3、13、19.12 |

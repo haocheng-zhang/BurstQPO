@@ -1,10 +1,11 @@
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from burstqpo import MCMCResult, dcf, jurkevich, lomb_scargle, wwz
-from burstqpo.bayesian.gp import k_red_noise
+from burstqpo.bayesian.gp import add_kernels, k_red_noise
 from burstqpo.models import add_mean_models, constant_background, fred
 from burstqpo.significance import (
     LightCurveSimulationResult,
@@ -111,6 +112,56 @@ def test_calculate_lsp_significance_and_query_round_trip(tmp_path):
     np.testing.assert_allclose(restored.global_pvalue, significance.global_pvalue)
     np.testing.assert_allclose(restored.local_sigma2, significance.local_sigma2)
     assert restored.at(index=peak.index).global_pvalue == peak.global_pvalue
+
+
+@pytest.mark.parametrize(
+    ("kernel_case", "custom_sampler", "expected_status", "uses_gp"),
+    [
+        ("none", False, "H0 has no red-noise kernel.", False),
+        ("none", True, "H0 has no red-noise kernel.", False),
+        ("saved", False, "H0 includes a red-noise kernel.", True),
+        ("saved_sum", False, "H0 includes a red-noise kernel.", True),
+        ("explicit", True, "H0 includes a red-noise kernel.", True),
+        ("custom_override", False, "Its red-noise content could not be confirmed.", True),
+    ],
+)
+def test_significance_prints_the_resolved_simulation_model(
+    capsys, kernel_case, custom_sampler, expected_status, uses_gp
+):
+    result = _h0_result()
+    metadata = dict(result.model_metadata)
+    kernel = None
+    if kernel_case in {"none", "explicit"}:
+        metadata.pop("kernel_function")
+    if kernel_case == "saved_sum":
+        red = k_red_noise((6, 7))
+        metadata["kernel_function"] = add_kernels(red, add_kernels(red, red)).metadata
+    if kernel_case == "explicit":
+        kernel = k_red_noise((6, 7))
+    if kernel_case == "custom_override":
+        def kernel(time, theta):
+            return np.eye(time.size) * 0.01
+
+    def sample_observations(rng, latent, errors, theta):
+        return latent + rng.uniform(-errors, errors)
+
+    result = replace(result, model_metadata=metadata)
+    calculate_significance(
+        result, lomb_scargle, 2,
+        method_kwargs={"frequencies": [2.0, 3.0], "mode": "glsp"},
+        kernel_function=kernel,
+        observation_sampler=sample_observations if custom_sampler else None,
+        random_state=42, progress=False,
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1
+    message = lines[0]
+    assert expected_status in message
+    assert "draws a parameter vector from the H0 posterior, evaluates the mean trend" in message
+    assert ("draw using the kernel covariance" in message) == uses_gp
+    assert ("custom observation_sampler" in message) == custom_sampler
+    assert ("independent Gaussian measurement noise with standard deviations from errors"
+            in message) == (not custom_sampler)
 
 
 def test_significance_can_save_the_curves_used_for_calibration(tmp_path):
