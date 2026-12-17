@@ -120,7 +120,10 @@ def run_nested(
         raise TypeError("prior must be callable")
     prior_transform = getattr(prior, "prior_transform", None)
     if not callable(prior_transform):
-        raise TypeError("prior must provide a callable prior_transform attribute")
+        raise TypeError(
+            "nested requires a prior with an exact prior_transform. "
+            "Define prior_transform when using a custom prior."
+        )
     if not callable(likelihood_function):
         raise TypeError("likelihood_function must be callable")
     model_group = {} if model_group is None else dict(model_group)

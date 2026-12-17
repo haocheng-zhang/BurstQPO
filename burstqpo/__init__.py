@@ -19,7 +19,9 @@ from .significance import (LightCurveSimulationResult, PeakSignificance,
                            simulate_light_curves)
 from .bayesian.evidence import (bayes_factor, calculate_log_evidence,
                                 run_nested, run_nested_sampling)
-from .bayesian.inference import GPComparisonResult, gp_compare, gp_fit
+from .bayesian.inference import (
+    GPModelComparisonResult, GPModelSpec, gp_compare_models, gp_fit,
+)
 from .bayesian.likelihood import gp_likelihood
 from .kernels import (qpo_kernel, qpo_kernels, red_noise_kernel,
                        red_noise_kernels, sum_kernels)
@@ -38,7 +40,7 @@ from .models import (add_mean_models, background_function,
                      polynomial_background, polynomial_background_model)
 from .visualization import (plot_dcf, plot_jurkevich, plot_lomb_scargle,
                             plot_wwz, plot_z2n, plot_mcmc_corner, plot_mcmc_fit,
-                            plot_gp_fit, plot_gp_comparison, plot_hht)
+                            plot_gp_fit, plot_hht)
 from .references import REFERENCES, Reference, cite_for, cited_by, references_for
 
 __all__ = [
@@ -55,14 +57,14 @@ __all__ = [
     "HHTResult", "HHTResults", "hht", "phht",
     "plot_hht",
     "MCMCResult", "MCMCResults", "run_mcmc",
-    "plot_mcmc_corner", "plot_mcmc_fit", "plot_gp_fit", "plot_gp_comparison",
+    "plot_mcmc_corner", "plot_mcmc_fit", "plot_gp_fit",
     "LightCurveSimulationResult", "PeakSignificance", "SignificanceResult",
     "SignificanceResults",
     "simulate_light_curves", "calculate_significance",
     "bayes_factor",
     "calculate_log_evidence", "run_nested", "run_nested_sampling",
-    "gp_fit", "gp_compare", "gp_likelihood",
-    "GPComparisonResult",
+    "gp_fit", "gp_compare_models", "gp_likelihood",
+    "GPModelComparisonResult", "GPModelSpec",
     "qpo_kernels", "red_noise_kernels", "sum_kernels",
     "qpo_kernel", "red_noise_kernel",
     "NestedResult", "NestedResults",

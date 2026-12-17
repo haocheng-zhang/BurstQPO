@@ -996,9 +996,9 @@ class MCMCResult(ReferenceMixin):
         time,
         counts,
         errors,
-        mean_function,
-        kernel_function,
-        qpo_kernel,
+        mean_function=None,
+        kernel_function=None,
+        qpo_kernel=None,
         *,
         prediction_time=None,
         max_samples=256,
@@ -1013,8 +1013,11 @@ class MCMCResult(ReferenceMixin):
         ``qpo_kernel`` must be the QPO component, while ``kernel_function`` is
         the full covariance used in the likelihood.
         """
-        if not callable(mean_function) or not callable(kernel_function):
-            raise TypeError("mean_function and kernel_function must be callable")
+        if not callable(mean_function) or not callable(kernel_function) or not callable(qpo_kernel):
+            raise TypeError(
+                "Loaded results do not contain executable model functions. "
+                "Pass mean_function, kernel_function, and qpo_kernel explicitly."
+            )
         if not callable(qpo_kernel):
             raise TypeError("qpo_kernel must be callable")
         training_time = np.asarray(time, dtype=float)
@@ -1080,8 +1083,8 @@ class MCMCResult(ReferenceMixin):
         time,
         counts,
         errors,
-        mean_function,
-        kernel_function,
+        mean_function=None,
+        kernel_function=None,
         *,
         prediction_time=None,
         max_samples=256,
@@ -1091,7 +1094,10 @@ class MCMCResult(ReferenceMixin):
     ):
         """Return the posterior predictive complete latent GP light curve."""
         if not callable(mean_function) or not callable(kernel_function):
-            raise TypeError("mean_function and kernel_function must be callable")
+            raise TypeError(
+                "Loaded results do not contain executable model functions. "
+                "Pass mean_function and kernel_function explicitly."
+            )
         training_time = np.asarray(time, dtype=float)
         counts = np.asarray(counts, dtype=float)
         errors = np.asarray(errors, dtype=float)
@@ -1466,9 +1472,9 @@ class NestedResult(ReferenceMixin):
         time,
         counts,
         errors,
-        mean_function,
-        kernel_function,
-        qpo_kernel,
+        mean_function=None,
+        kernel_function=None,
+        qpo_kernel=None,
         *,
         prediction_time=None,
         max_samples=256,
@@ -1476,8 +1482,11 @@ class NestedResult(ReferenceMixin):
         progress=True,
     ):
         """Return the posterior-predictive latent QPO component."""
-        if not callable(mean_function) or not callable(kernel_function):
-            raise TypeError("mean_function and kernel_function must be callable")
+        if not callable(mean_function) or not callable(kernel_function) or not callable(qpo_kernel):
+            raise TypeError(
+                "Loaded results do not contain executable model functions. "
+                "Pass mean_function, kernel_function, and qpo_kernel explicitly."
+            )
         if not callable(qpo_kernel):
             raise TypeError("qpo_kernel must be callable")
         training_time = np.asarray(time, dtype=float)
@@ -1528,8 +1537,8 @@ class NestedResult(ReferenceMixin):
         time,
         counts,
         errors,
-        mean_function,
-        kernel_function,
+        mean_function=None,
+        kernel_function=None,
         *,
         prediction_time=None,
         max_samples=256,
@@ -1539,7 +1548,10 @@ class NestedResult(ReferenceMixin):
     ):
         """Return the posterior predictive complete latent GP light curve."""
         if not callable(mean_function) or not callable(kernel_function):
-            raise TypeError("mean_function and kernel_function must be callable")
+            raise TypeError(
+                "Loaded results do not contain executable model functions. "
+                "Pass mean_function and kernel_function explicitly."
+            )
         training_time = np.asarray(time, dtype=float)
         counts = np.asarray(counts, dtype=float)
         errors = np.asarray(errors, dtype=float)

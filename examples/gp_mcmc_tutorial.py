@@ -28,7 +28,7 @@ import numpy as np
 # 允许从源码目录直接运行；安装 burstqpo 后也不会影响导入。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from burstqpo.bayesian import gp_compare, gp_fit, set_prior
+from burstqpo.bayesian import GPModelSpec, gp_compare_models, gp_fit, set_prior
 from burstqpo.kernels import qpo_kernels, red_noise_kernels, sum_kernels
 from burstqpo.mean_model import add_mean_models, constant_background, fred
 from burstqpo.mcmc import MCMCResult
@@ -192,31 +192,39 @@ def run_nested_hypothesis_comparison(output_dir=None, problem=None):
     time, counts, errors = problem["time"], problem["counts"], problem["errors"]
     # 第 2 步：compare_gp 内部独立运行 H0/H1 两次 nested sampling。
     # 它不是第三种采样器，而是把两个 fit_gp 调用和 BF10 计算集中起来。
-    comparison = gp_compare(
-        time, counts, errors,
-        set_prior(H0_PRIOR_SPECS), set_prior(H1_PRIOR_SPECS),
-        problem["mean_function"], problem["kernel_h0"], problem["kernel_h1"],
+    comparison = gp_compare_models(
+        time, counts, errors, models={
+            "H0": GPModelSpec(
+                set_prior(H0_PRIOR_SPECS), problem["mean_function"],
+                problem["kernel_h0"], H0_PARAMETER_NAMES,
+            ),
+            "H1": GPModelSpec(
+                set_prior(H1_PRIOR_SPECS), problem["mean_function"],
+                problem["kernel_h1"], PARAMETER_NAMES,
+            ),
+        },
         backend="dense",
         nested_config={"nlive": 60, "dlogz": 0.5},
         output_dir=output_dir,
         seed=20260826,
-        parameter_names_h0=H0_PARAMETER_NAMES,
-        parameter_names_h1=PARAMETER_NAMES,
         progress=False,
     )
-    nested_h0, nested_h1 = comparison.h0, comparison.h1
+    nested_h0, nested_h1 = comparison.results["H0"], comparison.results["H1"]
     logz_h0, logz_h1 = nested_h0.log_evidence, nested_h1.log_evidence
     logzerr_h0 = nested_h0.log_evidence_error
     logzerr_h1 = nested_h1.log_evidence_error
     comparison_path = output_dir / "fred_red_noise_vs_qpo_evidence.json"
     summary = {
-        "logz_h0": comparison.logz_h0,
-        "logz_h1": comparison.logz_h1,
-        "logzerr_h0": comparison.logzerr_h0,
-        "logzerr_h1": comparison.logzerr_h1,
-        "log_bf10": comparison.log_bf10,
-        "log_bf10_error": comparison.log_bf10_error,
-        "bf10": comparison.bf10,
+        "logz_h0": comparison.log_evidence["H0"],
+        "logz_h1": comparison.log_evidence["H1"],
+        "logzerr_h0": comparison.log_evidence_error["H0"],
+        "logzerr_h1": comparison.log_evidence_error["H1"],
+        "log_bf10": comparison.log_bayes_factor("H1", "H0"),
+        "log_bf10_error": float(np.hypot(
+            comparison.log_evidence_error["H0"],
+            comparison.log_evidence_error["H1"],
+        )),
+        "bf10": comparison.bayes_factor("H1", "H0"),
     }
     summary.update({
         "H0": {"logZ": logz_h0, "logZ_error": logzerr_h0},
@@ -241,16 +249,22 @@ def run_nested_hypothesis_comparison(output_dir=None, problem=None):
           "+/-", comparison.log_bf10_error, ")")
     print("H1 frequency posterior =", nested_h1.posterior.frequency)
     print("Nested 完整数组：", nested_paths[0], "和", nested_paths[1])
-    # 也保存属性式比较对象提供的全部 GP 图。
+    from burstqpo.visualization import plot_gp_fit
     plot_outputs = (
-        (comparison.plot_h0, "comparison_h0_map.png", {"estimate": "map"}),
-        (comparison.plot_h1, "comparison_h1_map.png", {"estimate": "map"}),
-        (comparison.plot_h0h1, "comparison_h0_h1_median.png", {"estimate": "median"}),
-        (comparison.plot_h0_corner, "comparison_h0_corner.png", {}),
-        (comparison.plot_h1_corner, "comparison_h1_corner.png", {}),
+        (nested_h0, problem["mean_function"], problem["kernel_h0"],
+         "comparison_h0_map.png", {"estimate": "map"}),
+        (nested_h1, problem["mean_function"], problem["kernel_h1"],
+         "comparison_h1_map.png", {"estimate": "map"}),
     )
-    for plotter, filename, options in plot_outputs:
-        figure, _ = plotter(save_path=output_dir / filename, **options)
+    for result, mean_function, kernel, filename, options in plot_outputs:
+        figure, _ = plot_gp_fit(result, mean_function, kernel,
+                                save_path=output_dir / filename, **options)
+        plt.close(figure)
+    for result, filename in (
+            (nested_h0, "comparison_h0_corner.png"),
+            (nested_h1, "comparison_h1_corner.png"),
+    ):
+        figure, _ = result.plot_corner(save_path=output_dir / filename)
         plt.close(figure)
     return comparison, nested_h0, nested_h1
 

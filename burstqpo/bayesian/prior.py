@@ -13,7 +13,7 @@ def _json_value(value):
 
 
 @cited_by("vaughan2010")
-def set_prior(prior_specs, constraints=()):
+def set_prior(prior_specs, constraints=(), *, prior_transform=None):
     """Build a log-prior callable and attach inspectable metadata.
 
     Specifications are ``("uniform", lower, upper)``,
@@ -21,7 +21,7 @@ def set_prior(prior_specs, constraints=()):
     or a scalar callable. Uniform bounds are open, matching the previous
     implementation.
     """
-    prior_specs = tuple(prior_specs)
+    prior_specs = tuple(prior_specs) if not callable(prior_specs) else (prior_specs,)
     if callable(constraints):
         constraints = (constraints,)
     else:
@@ -40,6 +40,9 @@ def set_prior(prior_specs, constraints=()):
         "constraints": [getattr(c, "__name__", type(c).__name__) for c in constraints],
         "normalized": not constraints,
     }
+
+    if prior_transform is not None and not callable(prior_transform):
+        raise TypeError("prior_transform must be callable")
 
     def log_prior(theta):
         theta = np.asarray(theta, dtype=float)
@@ -84,7 +87,21 @@ def set_prior(prior_specs, constraints=()):
     # nested sampling 需要先知道 unit-cube 的维数；显式保存它，避免
     # 通过调用 prior_transform 猜测维数而触发严格输入检查。
     log_prior.ndim = len(prior_specs)
-    if not constraints and all(not callable(spec) for spec in prior_specs):
+    if prior_transform is not None:
+        def supplied_transform(unit_cube):
+            unit_cube = np.asarray(unit_cube, dtype=float)
+            if (unit_cube.ndim != 1 or unit_cube.size != len(prior_specs)
+                    or np.any(~np.isfinite(unit_cube))
+                    or np.any((unit_cube < 0.0) | (unit_cube > 1.0))):
+                raise ValueError("unit_cube must contain values in [0, 1]")
+            transformed = np.asarray(prior_transform(unit_cube), dtype=float)
+            if transformed.ndim != 1 or transformed.size != len(prior_specs):
+                raise ValueError("prior_transform must return one value per parameter")
+            if np.any(~np.isfinite(transformed)):
+                raise ValueError("prior_transform must return finite values")
+            return transformed
+        log_prior.prior_transform = supplied_transform
+    elif not constraints and all(not callable(spec) for spec in prior_specs):
         def prior_transform(unit_cube):
             unit_cube = np.asarray(unit_cube, dtype=float)
             if (unit_cube.ndim != 1 or unit_cube.size != len(prior_specs)

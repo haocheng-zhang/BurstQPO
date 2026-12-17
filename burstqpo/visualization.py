@@ -610,64 +610,6 @@ def plot_gp_fit(result, mean_function, kernel_function, *, estimate="map",
     return _finish(figure, save_path, dpi, show), ax
 
 
-def plot_gp_comparison(comparison, mean_function, kernel_h0, kernel_h1, *,
-                       estimate="map", ax=None, save_path=None, dpi=300,
-                       show=False, title="GP model comparison"):
-    """Plot H0/H1 fits with a separate difference panel for readability."""
-    from .bayesian.gp import gp_predictive
-
-    h0, h1 = comparison.h0, comparison.h1
-    if h0.time.size == 0 or h0.counts.size == 0:
-        raise ValueError("comparison results must contain observations")
-    if ax is None:
-        figure, (ax, difference_ax) = plt.subplots(
-            2, 1, figsize=(7.2, 6.1), sharex=True,
-            gridspec_kw={"height_ratios": (3.0, 1.15), "hspace": .05},
-        )
-    else:
-        figure = ax.figure
-        difference_ax = None
-    prediction_time = np.linspace(h0.time.min(), h0.time.max(), 500)
-    ax.errorbar(h0.time, h0.counts, yerr=h0.errors, fmt="o", ms=3.2,
-                mec="white", mew=.35, color="0.18", alpha=.82,
-                elinewidth=.7, capsize=0, label="Observed", zorder=3)
-    predictions = {}
-    for result, kernel, color, label, linestyle in (
-            (h0, kernel_h0, "#3568a8", "H0: red noise", "--"),
-            (h1, kernel_h1, "#d56b28", "H1: red noise + QPO", "-")):
-        theta = _theta_array(result, estimate)
-        mean, covariance = gp_predictive(
-            theta, result.time, result.counts, result.errors,
-            mean_function, kernel, prediction_time,
-        )
-        std = np.sqrt(np.maximum(np.diag(covariance), 0.0))
-        predictions[label] = mean
-        ax.plot(prediction_time, mean, color=color, lw=2.0,
-                linestyle=linestyle, label=f"{label} ({estimate.upper()})",
-                zorder=2)
-        ax.fill_between(prediction_time, mean - std, mean + std,
-                        color=color, alpha=0.10, linewidth=0)
-    if difference_ax is not None:
-        difference = predictions["H1: red noise + QPO"] - predictions["H0: red noise"]
-        difference_ax.axhline(0.0, color="0.25", lw=.9)
-        difference_ax.plot(prediction_time, difference, color="#6b3fa0", lw=1.8,
-                           label="H1 − H0")
-        difference_ax.fill_between(prediction_time, 0.0, difference,
-                                   color="#6b3fa0", alpha=.12, linewidth=0)
-        difference_ax.set_ylabel("H1 − H0")
-        difference_ax.set_xlabel("time")
-        difference_ax.legend(frameon=False, loc="upper right")
-        difference_ax.grid(alpha=.15, linewidth=.7)
-    else:
-        ax.set_xlabel("time")
-    ax.set_ylabel("value")
-    ax.set_title(title, pad=10)
-    ax.tick_params(which="both", direction="in", top=True, right=True)
-    ax.legend(frameon=False)
-    ax.grid(alpha=0.18, linewidth=.7)
-    return _finish(figure, save_path, dpi, show), ax
-
-
 def _peak_label(peak, coordinate="frequency"):
     value = peak[coordinate]
     error = peak.get(f"{coordinate}_err")

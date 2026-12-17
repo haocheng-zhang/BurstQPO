@@ -3,75 +3,91 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 from ..references import cited_by
-from ..results import NestedResult
 from .evidence import bayes_factor
 from .likelihood import gp_likelihood
 from .mcmc import run_mcmc
 from .evidence import run_nested
 
-__all__ = ["gp_fit", "gp_compare", "GPComparisonResult"]
+__all__ = [
+    "GPModelSpec", "GPModelComparisonResult", "gp_fit", "gp_compare_models",
+]
 
 
 @dataclass(frozen=True)
-class GPComparisonResult:
-    """Attribute-based results from independent H0 and H1 fits."""
+class GPModelSpec:
+    """Configuration for one model in :func:`gp_compare_models`."""
 
-    h0: NestedResult
-    h1: NestedResult
-    logz_h0: float
-    logz_h1: float
-    logzerr_h0: float
-    logzerr_h1: float
-    log_bf10: float
-    log_bf10_error: float
-    bf10: float
-    _mean_function: object = field(default=None, repr=False, compare=False)
-    _kernel_h0: object = field(default=None, repr=False, compare=False)
-    _kernel_h1: object = field(default=None, repr=False, compare=False)
+    prior: object
+    mean: object
+    kernel: object
+    parameter_names: object = None
+    metadata: object = None
 
-    @property
-    def posterior(self):
-        """Both model posteriors, addressable as ``.posterior.h0/h1``."""
-        from ..results import ResultNamespace
-        return ResultNamespace(h0=self.h0.posterior, h1=self.h1.posterior)
+    def __post_init__(self):
+        if not callable(self.prior):
+            raise TypeError("GPModelSpec.prior must be callable")
+        if not callable(self.mean):
+            raise TypeError("GPModelSpec.mean must be callable")
+        if not callable(self.kernel):
+            raise TypeError("GPModelSpec.kernel must be callable")
+        if self.parameter_names is not None:
+            object.__setattr__(self, "parameter_names", tuple(self.parameter_names))
+        if self.metadata is not None:
+            object.__setattr__(self, "metadata", dict(self.metadata))
 
-    def plot_h0(self, *, estimate="map", save_path=None, show=False, **kwargs):
-        """Plot observations and the H0 conditional GP curve."""
-        from ..visualization import plot_gp_fit
-        return plot_gp_fit(
-            self.h0, self._mean_function, self._kernel_h0,
-            estimate=estimate, save_path=save_path, show=show, **kwargs,
+
+@dataclass(frozen=True)
+class GPModelComparisonResult:
+    """Results and evidence comparisons for any named collection of models."""
+
+    results: dict
+    log_evidence: dict
+    log_evidence_error: dict
+    model_priors: dict
+    output_dir: object = None
+
+    def log_bayes_factor(self, numerator, denominator):
+        """Return ``log(Z(numerator) / Z(denominator))``."""
+        try:
+            return float(self.log_evidence[numerator] - self.log_evidence[denominator])
+        except KeyError as exc:
+            raise KeyError(f"unknown model: {exc.args[0]}") from exc
+
+    def bayes_factor(self, numerator, denominator):
+        return bayes_factor(
+            self.log_evidence[numerator], self.log_evidence[denominator],
+            log_input=True,
         )
 
-    def plot_h1(self, *, estimate="map", save_path=None, show=False, **kwargs):
-        """Plot observations and the H1 conditional GP curve."""
-        from ..visualization import plot_gp_fit
-        return plot_gp_fit(
-            self.h1, self._mean_function, self._kernel_h1,
-            estimate=estimate, save_path=save_path, show=show, **kwargs,
-        )
+    def evidence_table(self):
+        return {
+            name: {
+                "logz": float(self.log_evidence[name]),
+                "logzerr": float(self.log_evidence_error[name]),
+            }
+            for name in self.results
+        }
 
-    def plot_h0h1(self, *, estimate="map", save_path=None, show=False, **kwargs):
-        """Plot H0 and H1 conditional GP curves against the same data."""
-        from ..visualization import plot_gp_comparison
-        return plot_gp_comparison(
-            self, self._mean_function, self._kernel_h0, self._kernel_h1,
-            estimate=estimate, save_path=save_path, show=show, **kwargs,
-        )
+    def model_probabilities(self, model_priors=None):
+        priors = self.model_priors if model_priors is None else dict(model_priors)
+        if set(priors) != set(self.results):
+            raise ValueError("model_priors must contain exactly all model names")
+        values = np.asarray([float(priors[name]) for name in self.results])
+        if np.any(~np.isfinite(values)) or np.any(values < 0) or not np.sum(values) > 0:
+            raise ValueError("model_priors must be non-negative finite values with positive sum")
+        log_values = np.asarray([self.log_evidence[name] for name in self.results])
+        scaled = np.exp(log_values - np.max(log_values)) * values
+        scaled /= np.sum(scaled)
+        return {name: float(value) for name, value in zip(self.results, scaled)}
 
-    def plot_h0_corner(self, **kwargs):
-        """Plot the H0 nested posterior corner projection."""
-        return self.h0.plot_corner(**kwargs)
-
-    def plot_h1_corner(self, **kwargs):
-        """Plot the H1 nested posterior corner projection."""
-        return self.h1.plot_corner(**kwargs)
+    def __getitem__(self, name):
+        return self.results[name]
 
 
 def _validate_backend(backend):
@@ -91,6 +107,48 @@ def _bound_likelihood(backend):
     likelihood.__name__ = "gp_likelihood"
     likelihood.metadata = {"name": "gp_likelihood", "backend": backend}
     return likelihood
+
+
+def _resolve_output_dir(output_dir, filenames, output_policy="prompt"):
+    if output_dir is None:
+        return None
+    output_dir = Path(output_dir)
+    policy = str(output_policy).lower()
+    if policy not in {"prompt", "overwrite", "error"}:
+        raise ValueError("output_policy must be 'prompt', 'overwrite', or 'error'")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    conflicts = [output_dir / name for name in filenames if (output_dir / name).exists()]
+    if not conflicts:
+        return output_dir
+    if policy == "overwrite":
+        return output_dir
+    if policy == "error":
+        raise FileExistsError(
+            "output files already exist: " + ", ".join(path.name for path in conflicts)
+        )
+    print("Output files already exist:")
+    for path in conflicts:
+        print(f"  {path}")
+    print("1. Overwrite existing files")
+    print("2. Use another output directory")
+    while True:
+        try:
+            choice = input("Enter 1 or 2: ").strip()
+        except EOFError as exc:
+            raise RuntimeError(
+                "output_policy='prompt' requires an interactive input; "
+                "use 'overwrite' or 'error' for batch runs"
+            ) from exc
+        if choice == "1":
+            return output_dir
+        if choice == "2":
+            while True:
+                new_dir = input("Enter a new output directory: ").strip()
+                if not new_dir:
+                    print("The output directory cannot be empty.")
+                    continue
+                return _resolve_output_dir(new_dir, filenames, "prompt")
+        print("Please enter 1 or 2.")
 
 
 @cited_by("hubner2022_apjs", "foremanmackey2017")
@@ -150,78 +208,96 @@ def gp_fit(
     return run_nested(nested_config=config, progress=progress, **common)
 
 
-@cited_by("vaughan2010", "hubner2022_apjs")
-def gp_compare(
+def gp_compare_models(
     time,
     counts,
     errors,
-    prior_h0,
-    prior_h1,
-    mean_function,
-    kernel_h0,
-    kernel_h1,
+    models,
     *,
     backend="dense",
     nested_config=None,
     output_dir=None,
+    output_policy="prompt",
     seed=None,
-    parameter_names_h0=None,
-    parameter_names_h1=None,
-    metadata=None,
+    model_priors=None,
     progress=True,
 ):
-    """Fit H0/H1 with nested sampling and return their BF10 comparison.
+    """Fit and compare any named collection of GP models with nested sampling.
 
-    H0 and H1 are independent nested runs. Their results and evidence values
-    are returned as named attributes.
+    ``models`` maps names to :class:`GPModelSpec` instances. For convenience,
+    each value may also be a mapping with ``prior``, ``mean``/``mean_function``
+    and ``kernel``/``kernel_function`` keys.
     """
     backend = _validate_backend(backend)
+    if not hasattr(models, "items") or not models:
+        raise TypeError("models must be a non-empty mapping")
+    normalized = {}
+    for name, spec in models.items():
+        name = str(name)
+        if (not name or Path(name).name != name
+                or name in {".", ".."}
+                or any(char in name for char in '<>:"/\\|?*')):
+            raise ValueError("model names must be non-empty file-name-safe strings")
+        if name in normalized:
+            raise ValueError(f"duplicate model name after string conversion: {name!r}")
+        if isinstance(spec, GPModelSpec):
+            normalized[name] = spec
+        elif hasattr(spec, "items"):
+            values = dict(spec)
+            normalized[name] = GPModelSpec(
+                prior=values["prior"],
+                mean=values.get("mean", values.get("mean_function")),
+                kernel=values.get("kernel", values.get("kernel_function")),
+                parameter_names=values.get("parameter_names"),
+                metadata=values.get("metadata"),
+            )
+        else:
+            raise TypeError(f"model {name!r} must be a GPModelSpec or mapping")
+    output_dir = _resolve_output_dir(
+        output_dir,
+        tuple(f"{name}_nested.npz" for name in normalized) + ("gp_comparison.json",),
+        output_policy,
+    )
+    supplied_priors = ({name: 1.0 for name in normalized}
+                       if model_priors is None else dict(model_priors))
+    if set(supplied_priors) != set(normalized):
+        raise ValueError("model_priors must contain exactly all model names")
     config = {} if nested_config is None else dict(nested_config)
-    output_dir = None if output_dir is None else Path(output_dir)
-    if output_dir is not None:
-        output_dir.mkdir(parents=True, exist_ok=True)
-    h0_path = None if output_dir is None else output_dir / "h0_nested.npz"
-    h1_path = None if output_dir is None else output_dir / "h1_nested.npz"
-    h0 = gp_fit(
-        time, counts, errors, prior_h0, mean_function, kernel_h0,
-        sampler="nested", backend=backend, sampler_config=config,
-        output_path=h0_path, seed=seed, model_id="H0",
-        parameter_names=parameter_names_h0, metadata=metadata, progress=progress,
-    )
-    h1 = gp_fit(
-        time, counts, errors, prior_h1, mean_function, kernel_h1,
-        sampler="nested", backend=backend, sampler_config=config,
-        output_path=h1_path,
-        seed=None if seed is None else int(seed) + 1,
-        model_id="H1", parameter_names=parameter_names_h1, metadata=metadata,
-        progress=progress,
-    )
-    log_bf10 = float(h1.log_evidence - h0.log_evidence)
-    comparison = GPComparisonResult(
-        h0=h0,
-        h1=h1,
-        logz_h0=float(h0.log_evidence),
-        logz_h1=float(h1.log_evidence),
-        logzerr_h0=float(h0.log_evidence_error),
-        logzerr_h1=float(h1.log_evidence_error),
-        log_bf10=log_bf10,
-        log_bf10_error=float(np.hypot(
-            h0.log_evidence_error, h1.log_evidence_error
-        )),
-        bf10=bayes_factor(h1.log_evidence, h0.log_evidence, log_input=True),
-        _mean_function=mean_function,
-        _kernel_h0=kernel_h0,
-        _kernel_h1=kernel_h1,
+    results = {}
+    for index, (name, spec) in enumerate(normalized.items()):
+        metadata = {} if spec.metadata is None else dict(spec.metadata)
+        metadata.setdefault("model_name", name)
+        results[name] = gp_fit(
+            time, counts, errors, spec.prior, spec.mean, spec.kernel,
+            sampler="nested", backend=backend, sampler_config=config,
+            output_path=None if output_dir is None else output_dir / f"{name}_nested.npz",
+            seed=None if seed is None else int(seed) + index,
+            model_id=name, parameter_names=spec.parameter_names,
+            metadata=metadata, progress=progress,
+        )
+    log_evidence = {name: float(result.log_evidence) for name, result in results.items()}
+    log_evidence_error = {name: float(result.log_evidence_error) for name, result in results.items()}
+    comparison = GPModelComparisonResult(
+        results=results,
+        log_evidence=log_evidence,
+        log_evidence_error=log_evidence_error,
+        model_priors=supplied_priors,
+        output_dir=output_dir,
     )
     if output_dir is not None:
         summary = {
-            "logz_h0": comparison.logz_h0,
-            "logz_h1": comparison.logz_h1,
-            "logzerr_h0": comparison.logzerr_h0,
-            "logzerr_h1": comparison.logzerr_h1,
-            "log_bf10": comparison.log_bf10,
-            "log_bf10_error": comparison.log_bf10_error,
-            "bf10": comparison.bf10,
+            "models": list(normalized),
+            "log_evidence": log_evidence,
+            "log_evidence_error": log_evidence_error,
+            "model_priors": supplied_priors,
+            "model_probabilities": comparison.model_probabilities(),
+            "log_bayes_factors": {
+                numerator: {
+                    denominator: comparison.log_bayes_factor(numerator, denominator)
+                    for denominator in normalized if denominator != numerator
+                }
+                for numerator in normalized
+            },
         }
         (output_dir / "gp_comparison.json").write_text(
             json.dumps(summary, indent=2), encoding="utf-8"

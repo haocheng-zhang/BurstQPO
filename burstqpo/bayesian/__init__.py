@@ -7,7 +7,9 @@ from .evidence import (NestedResult, NestedResults, bayes_factor,
                        calculate_log_evidence, run_nested, run_nested_sampling)
 from .likelihood import gp_log_likelihood
 from .likelihood import gp_likelihood
-from .inference import GPComparisonResult, gp_compare, gp_fit
+from .inference import (
+    GPModelComparisonResult, GPModelSpec, gp_compare_models, gp_fit,
+)
 from .mcmc import MCMCResult, MCMCResults, run_mcmc
 from .prior import set_prior
 
@@ -21,8 +23,9 @@ __all__ = [
     "gp_log_likelihood",
     "gp_likelihood",
     "gp_fit",
-    "gp_compare",
-    "GPComparisonResult",
+    "gp_compare_models",
+    "GPModelComparisonResult",
+    "GPModelSpec",
     "k_qpo",
     "k_red_noise",
     "qpo_conditional",

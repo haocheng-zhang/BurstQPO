@@ -98,7 +98,7 @@ from burstqpo import (
 ```python
 from burstqpo.algorithms.peaks import find_periodogram_peaks
 from burstqpo.bayesian import (
-    bayes_factor, calculate_log_evidence, gp_compare, gp_fit,
+    bayes_factor, calculate_log_evidence, gp_compare_models, gp_fit,
     gp_likelihood, gp_predictive, gp_qpo_conditional, set_prior,
 )
 from burstqpo.kernels import qpo_kernels, red_noise_kernels, sum_kernels
@@ -778,7 +778,7 @@ parameter_indices, time_origin=0.0)` 创建任意阶数。旧的
 
 ## 9. Gaussian Process、先验和 MCMC
 
-GP 拟合入口使用 `gp_fit` 和 `gp_compare`，但核构造器单独位于
+GP 拟合入口使用 `gp_fit` 和 `gp_compare_models`，但核构造器单独位于
 `burstqpo.kernels`，这样新增核不会和采样器名称混在一起。推荐的核 API 是
 `red_noise_kernels`、`qpo_kernels` 和 `sum_kernels`；条件预测仍使用
 `gp_qpo_conditional`、`gp_predictive`，似然仍使用 `gp_likelihood`。
@@ -929,65 +929,30 @@ result = gp_fit(
 
 `gp_fit` 是 GP 用户最直接的入口。`sampler` 为 `"mcmc"` 时返回 `MCMCResult`，为 `"nested"` 时返回 `NestedResult`；`backend` 为 `"dense"` 或 `"celerite"`。`progress=True` 默认显示采样进度，设为 `False` 可关闭。它只是绑定 GP likelihood 并选择底层采样器，不会额外启动另一个 GP 或采样器。
 
-### 9.7 `gp_compare(...)`：H0/H1 一次比较
+### 9.7 `gp_compare_models(...)`、`GPModelSpec`：任意数量的模型比较
+
+`GPModelSpec` 保存一个模型的 prior、均值函数、核函数和参数名。`gp_compare_models` 对字典中的每个模型独立运行 nested sampling，并返回 `GPModelComparisonResult`。结果可通过模型名索引，并计算任意方向的 log Bayes factor。
 
 ```python
-from burstqpo.bayesian import gp_compare
+from burstqpo.bayesian import GPModelSpec, gp_compare_models
 
-comparison = gp_compare(
-    time, counts, errors,
-    prior_h0, prior_h1, mean, kernel_h0, kernel_h1,
-    backend="celerite",
-    nested_config={"nlive": 500, "dlogz": 0.1},
-    output_dir="gp_results",
-    progress=True,
+models = {
+    "H0": GPModelSpec(prior_h0, mean, kernel_h0, ("background", "log_a_red")),
+    "H1": GPModelSpec(prior_h1, mean, kernel_h1, h1_parameter_names),
+    "H2": GPModelSpec(prior_h2, mean, kernel_h2, h2_parameter_names),
+}
+comparison = gp_compare_models(
+    time, counts, errors, models=models,
+    backend="celerite", nested_config={"nlive": 500, "dlogz": 0.1},
 )
-print(comparison.log_bf10, comparison.bf10)
-print(comparison.h1.posterior.frequency)
-print(comparison.h1.map.frequency, comparison.h1.mle.frequency)
+print(comparison.results["H2"].log_evidence)
+print(comparison.log_bayes_factor("H2", "H0"))
+print(comparison.model_probabilities())
 ```
 
-`gp_compare(...) -> GPComparisonResult` 内部独立运行一次 H0 和一次 H1 的 `run_nested`。返回对象有 `.h0`、`.h1`、`.logz_h0`、`.logz_h1`、`.log_bf10`、`.log_bf10_error` 和 `.bf10` 属性；H0/H1 都是完整 `NestedResult`，各自包含自己的后验。它是工作流封装，不是第三种采样器。`progress=True` 控制这两次 nested run 的进度条；每次运行会先打印初始化信息，随后按约一个 `nlive` 的调用间隔刷新。比较对象只支持属性访问，不支持字典下标。
+`models` 也可以使用包含 `prior`、`mean`（或 `mean_function`）、`kernel`（或 `kernel_function`）和 `parameter_names` 的字典。模型名称会用于结果文件名，必须是简单的文件名。`output_policy` 为 `"prompt"` 时，已有结果会询问覆盖或输入新目录，也可使用 `"overwrite"` 或 `"error"`。输出目录包含每个模型的 NPZ 和 `gp_comparison.json`。
 
-`GPComparisonResult` 没有自己的 `save_npz()`/`load_npz()`。当设置 `output_dir` 时，`gp_compare` 会把可恢复部分写成三个文件：`h0_nested.npz`、`h1_nested.npz` 和包含证据/BF 数值的 `gp_comparison.json`。之后应分别恢复两个 `NestedResult`，再读取比较摘要：
-
-```python
-import json
-from burstqpo import NestedResult
-
-h0 = NestedResult.load_npz("gp_results/h0_nested.npz")
-h1 = NestedResult.load_npz("gp_results/h1_nested.npz")
-with open("gp_results/gp_comparison.json", encoding="utf-8") as stream:
-    bf_summary = json.load(stream)
-
-print(bf_summary["log_bf10"], bf_summary["bf10"])
-print(h0.posterior.background)
-print(h1.posterior.frequency)
-print(h1.map.frequency, h1.mle.frequency)
-h1_figure, h1_axes = h1.plot_corner(
-    parameters=("log_f_qpo", "log_c_qpo"), save_path="gp_results/h1_corner_again.png",
-)
-```
-
-这段代码恢复了 H0/H1 的样本、证据、后验摘要和 `NestedResult` 的全部属性 API；它不构造新的 `GPComparisonResult`，因为原对象中的 `_mean_function`、`_kernel_h0`、`_kernel_h1` 是 Python callable，NPZ/JSON 不保存其代码和闭包状态。若要再次调用 `comparison.plot_h0()`、`comparison.plot_h1()` 或 `comparison.plot_h0h1()`，必须在当前脚本中用与原分析完全一致的均值函数和两个核函数显式构造：
-
-```python
-from burstqpo.bayesian.inference import GPComparisonResult
-
-comparison_restored = GPComparisonResult(
-    h0=h0, h1=h1,
-    logz_h0=bf_summary["logz_h0"], logz_h1=bf_summary["logz_h1"],
-    logzerr_h0=bf_summary["logzerr_h0"], logzerr_h1=bf_summary["logzerr_h1"],
-    log_bf10=bf_summary["log_bf10"],
-    log_bf10_error=bf_summary["log_bf10_error"], bf10=bf_summary["bf10"],
-    _mean_function=mean, _kernel_h0=kernel_h0, _kernel_h1=kernel_h1,
-)
-comparison_restored.plot_h0h1(estimate="map", save_path="gp_results/h0_h1_again.png")
-```
-
-这里的 `mean`、`kernel_h0` 和 `kernel_h1` 必须由用户重新定义；不能从 NPZ 中猜测或自动恢复。若只需要证据、Bayes factor、后验属性或角图，不需要重建 `GPComparisonResult`，分别使用 `h0`、`h1` 和 JSON 摘要即可。
-
-### 9.8 `set_prior(prior_specs, constraints=())`
+### 9.8 `set_prior(prior_specs, constraints=(), *, prior_transform=None)`
 
 ```python
 from burstqpo.bayesian.prior import set_prior
@@ -1000,6 +965,8 @@ prior = set_prior([
 print(prior([1.0, 0.0, 0.1]))
 unit_cube_theta = prior.prior_transform([0.5, 0.5, 0.5])
 ```
+
+内置 `uniform`、`log_uniform` 和 `normal` 规格会自动生成精确的 `prior_transform`，可同时用于 MCMC 和 nested。自定义 prior 若用于 nested，必须通过 `prior_transform` 提供精确的 unit-cube 变换。库不会用近似变换替代它，缺少时 nested 会立即停止并提示定义 transform。
 
 每项可以是：
 
@@ -1537,7 +1504,7 @@ plot_mcmc_fit(
 
 ### 12.6 GP 拟合图和 H0/H1 对照图
 
-`GPComparisonResult` 保存了比较时使用的均值和核函数，因此可以直接从结果对象绘图：
+比较结果中的每个 `NestedResult` 都可以传给 `plot_gp_fit` 绘图。加载自定义模型结果后，需要重新传入均值函数和核函数。
 
 ```python
 figure, axis = comparison.plot_h1(
@@ -1545,12 +1512,11 @@ figure, axis = comparison.plot_h1(
 )
 plt.close(figure)
 comparison.plot_h0(estimate="mle", save_path="figures/h0_mle.png")
-comparison.plot_h0h1(estimate="median", save_path="figures/h0_h1_median.png")
 comparison.plot_h0_corner(parameters=("background", "log_a_red", "log_c_red"), save_path="figures/h0_corner.png")
 comparison.plot_h1_corner(parameters=("log_a_qpo", "log_c_qpo", "log_f_qpo"), save_path="figures/h1_corner.png")
 ```
 
-`plot_h0` 和 `plot_h1` 在同一张图中画观测点、对应模型的条件均值和 1-sigma 阴影；`plot_h0h1` 在同一坐标中叠加两种模型。三个拟合图都支持 `estimate="map"`（默认）、`"mle"` 或 `"median"`，以及 `save_path`、`dpi`、`title`、`color`、外部 `ax` 和 `show=False`。返回值是 `(figure, axis)`；角图方法转发到 `NestedResult.plot_corner`，返回 `(figure, axes)`。
+`plot_gp_fit` 支持 `estimate="map"`（默认）、`"mle"` 或 `"median"`，以及 `save_path`、`dpi`、`title`、`color`、外部 `ax` 和 `show=False`。返回值是 `(figure, axis)`；角图方法使用对应 `NestedResult.plot_corner`，返回 `(figure, axes)`。
 
 ### 12.7 `extra_curves`
 
@@ -1631,8 +1597,8 @@ print(nested.map.frequency, nested.mle.frequency)
 | `dcf(...)` | `DCFResult.load_npz(path)` | `.lag`、`.tau`、`.correlation`、`.dcf`、`.find_peaks()`、`.plot_dcf()` |
 | `z2n(...)` | `Z2nResult.load_npz(path)` | `.frequency`、`.period`、`.z2n`、`.local_pvalue`、`.global_pvalue()`、`.z_local_threshold()`、`.find_peaks()`、`.plot_z2n()` |
 | `run_mcmc(...)` / `gp_fit(...)` | `MCMCResult.load_npz(path)` | `.samples`、`.posterior`、`.map`、`.mle`、`.parameter(name)`、`.gp_predict_qpo()`、`.plot_corner()` |
-| `run_nested(...)` / `gp_compare(...)` 中的 nested 结果 | `NestedResult.load_npz(path)` | `.posterior_samples`、`.posterior`、`.map`、`.mle`、`.parameter(name)`、`.gp_predict_qpo()`、`.plot_corner()` |
-| `gp_compare(..., output_dir=...)` 的比较摘要 | `json.load("gp_comparison.json")`，并分别用 `NestedResult.load_npz("h0_nested.npz")` / `NestedResult.load_npz("h1_nested.npz")` | JSON 中的 `logz_h0`、`logz_h1`、`log_bf10`、`bf10`；H0/H1 的全部 `NestedResult` 属性。`GPComparisonResult` 本身没有 NPZ 加载器。 |
+| `run_nested(...)` / `gp_compare_models(...)` 中的 nested 结果 | `NestedResult.load_npz(path)` | `.posterior_samples`、`.posterior`、`.map`、`.mle`、`.parameter(name)`、`.gp_predict_qpo()`、`.plot_corner()` |
+| `gp_compare_models(..., output_dir=...)` 的比较摘要 | `json.load("gp_comparison.json")`，并按模型名加载对应的 `NestedResult` NPZ | `models`、`log_evidence`、`log_evidence_error`、两两 `log_bayes_factors` 和模型概率 |
 | `calculate_significance(...)`（模拟前打印 H0 核与观测采样说明） | `SignificanceResult.load_npz(path)` | `.coordinate`、`.local_pvalue`、`.global_pvalue`、`.at(index=...)`、`.plot()` |
 | `simulate_light_curves(...)` | `LightCurveSimulationResult.load_npz(path)` | `.time`、`.values`/`.light_curves`、`.statistics`、`.sample_indices` |
 
@@ -1829,20 +1795,19 @@ Z2n 统计
 Gaussian process / Bayesian
   burstqpo.kernels: red_noise_kernels / qpo_kernels / sum_kernels
   red_noise_kernels / qpo_kernels / sum_kernels / gp_qpo_conditional / gp_predictive
-  gp_likelihood / gp_fit / gp_compare / set_prior
+  gp_likelihood / gp_fit / gp_compare_models / GPModelSpec / set_prior
   result.gp_predict_qpo / result.gp_predict
   GP 结果使用 gp_ 前缀的拟合、比较和预测入口
   run_mcmc / run_nested / bayes_factor / calculate_log_evidence / run_nested_sampling
 模拟和显著性
   simulate_light_curves / calculate_significance
 绘图
-plot_mcmc_corner / plot_mcmc_fit / plot_gp_fit / plot_gp_comparison / plot_lomb_scargle(peak_label_mode="annotation"|"legend")
+plot_mcmc_corner / plot_mcmc_fit / plot_gp_fit / plot_lomb_scargle(peak_label_mode="annotation"|"legend")
   plot_wwz(power_scale="auto", show_colorbar=True, show_colorbar_label=True)
   plot_jurkevich / plot_dcf / plot_z2n
-  GPComparisonResult.plot_h0 / plot_h1 / plot_h0h1 / plot_h0_corner / plot_h1_corner
 结果对象
   WWZResult / HHTResult / LombScargleResult / JurkevichResult / DCFResult
-  Z2nResult / MCMCResult / NestedResult / NestedResults / GPComparisonResult / LightCurveSimulationResult
+  Z2nResult / MCMCResult / NestedResult / NestedResults / GPModelComparisonResult / LightCurveSimulationResult
   PeakSignificance / SignificanceResult / SignificanceResults
 引用
   Reference / REFERENCES / references_for / cite_for / cited_by
@@ -2169,12 +2134,29 @@ print(logz, logzerr, bf10)
 但目标不同：MCMC 用于参数后验，nested sampling 用于模型证据。
 
 完整的 H0/H1 教程可运行 `python examples/gp_mcmc_tutorial.py`。它用 `gp_fit` 做 H1
-MCMC，用 `gp_compare` 做 H0/H1 nested 比较，把 BF 摘要保存到
+MCMC，用 `gp_compare_models` 做 H0/H1 nested 比较，把 BF 摘要保存到
 `examples/gp_mcmc_output/fred_red_noise_vs_qpo_evidence.json`，并把两个
 `NestedResult`（包括 raw samples、posterior samples、权重、logZ 历史和观测数据）
 保存到 `fred_red_noise_h0_nested_result.npz` 与 `fred_red_noise_h1_nested_result.npz`。
 `run_nested_sampling` 是 `calculate_log_evidence` 的兼容别名；`bayes_factor` 只比较
 已经算好的 evidence。
+
+多模型比较可以直接使用 `GPModelSpec` 和 `gp_compare_models`：
+
+```python
+from burstqpo.bayesian import GPModelSpec, gp_compare_models
+
+models = {
+    "H0": GPModelSpec(prior_h0, mean, kernel_h0, h0_names),
+    "H1": GPModelSpec(prior_h1, mean, kernel_h1, h1_names),
+    "H2": GPModelSpec(prior_h2, mean, kernel_h2, h2_names),
+}
+comparison = gp_compare_models(
+    time, counts, errors, models=models,
+    output_dir="out/gp_models", output_policy="error",
+)
+log_bf20 = comparison.log_bayes_factor("H2", "H0")
+```
 
 ### 19.9.1 红噪声假阳性：为什么必须比较 H0/H1
 
@@ -2448,10 +2430,10 @@ posterior.save_npz("out/two_gaussians.npz")
 | burstqpo/kernels.py | 无采样器前缀的红噪声/QPO/组合核公共入口 | 第 9.1、18、19.7 |
 | burstqpo/bayesian/gp.py | GP 条件化、预测和底层核实现 | 第 9.2–9.6、19.7 |
 | burstqpo/bayesian/likelihood.py | GP likelihood | 第 9.5、19.7 |
-| burstqpo/bayesian/prior.py | set_prior 与 transform | 第 9.6、19.8 |
+| burstqpo/bayesian/prior.py | set_prior 与 transform | 第 9.8、19.8 |
 | burstqpo/mcmc.py、bayesian/mcmc.py | MCMC、MCMCResult、兼容别名 | 第 9.7–9.8、19.8 |
 | burstqpo/bayesian/evidence.py | evidence、nested、BF10 和进度显示 | 第 10、19.9 |
-| burstqpo/bayesian/inference.py | GP 拟合、H0/H1 比较和具名比较结果 | 第 9.6–9.7、19.9 |
+| burstqpo/bayesian/inference.py | GP 拟合、H0/H1 比较和具名比较结果 | 第 9.6–9.7.1、19.9 |
 | burstqpo/significance.py | GP 后验模拟进度、H0 模拟模型提示、显著性和结果对象 | 第 11、19.10 |
 | burstqpo/references.py | Reference 注册表和 citation API | 第 2.4、19.13 |
 | burstqpo/visualization.py | 周期图和 Lomb–Scargle 峰标注/图例模式、WWZ 线性/对数功率映射和色条选项、MCMC corner/拟合残差、GP 拟合和 H0/H1 对照绘图入口 | 第 12、12.3、19.1、19.2、19.11 |

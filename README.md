@@ -21,7 +21,7 @@ BurstQPO 是一个面向伽马射线暴（Gamma-Ray Burst, GRB）及其他瞬变
 | Parameter-optimized HHT | `phht` | 均匀采样天文光变曲线 | 按正交性优化的 CEEMDAN、Hilbert 谱 |
 | 脉冲均值模型 | `gaussian_model` / `gaussian`、FRED、ERCOD、`add_mean_models` | 单峰或多峰光变曲线 | 模型求值、任意多高斯叠加与背景组合（指南第 8、19.14 节） |
 | GP 拟合 | `gp_fit` | 带测量误差的光变曲线 | MCMC 或 nested 后验 |
-| GP 模型比较 | `gp_compare` | H0/H1 贝叶斯模型 | log-evidence、Bayes factor、后验 |
+| GP 模型比较 | `gp_compare_models` | 任意命名模型 | log-evidence、Bayes factor、后验 |
 | 后验预测显著性 | `calculate_significance` | 无 QPO 的 H0 后验 | 模拟标定的局部/全局显著性 |
 
 所有周期搜索接口都返回结果对象。结果对象可用于寻找候选峰、绘图，并通过 `save_npz()` / `load_npz()` 保存和恢复；HHT/PHHT 结果可使用 `result.plot_hht()` 生成简洁的振幅着色 Hilbert 时频图，也可以用 `show_signal=True` 同时查看信号和 IMF 分量。
@@ -110,10 +110,10 @@ python examples/z2n_tutorial.py
 
 ## GP 与 MCMC
 
-贝叶斯组件位于 `burstqpo.bayesian`，核函数单独位于 `burstqpo.kernels`。使用 `gp_fit` 拟合单个 GP、`gp_compare` 比较 H0/H1，并用 `red_noise_kernels`、`qpo_kernels`、`sum_kernels` 构造核；`backend="celerite"` 使用 celerite2 加速，`backend="dense"` 保持矩阵实现。比较结果支持 `plot_h0`、`plot_h1`、`plot_h0h1` 和两个 posterior corner 图方法。耗时采样和后验预测默认显示进度条，可通过 `progress=False` 关闭。
+贝叶斯组件位于 `burstqpo.bayesian`，核函数单独位于 `burstqpo.kernels`。使用 `gp_fit` 拟合单个 GP，或用 `GPModelSpec` 和 `gp_compare_models` 比较任意命名模型，并用 `red_noise_kernels`、`qpo_kernels`、`sum_kernels` 构造核；`backend="celerite"` 使用 celerite2 加速，`backend="dense"` 保持矩阵实现。耗时采样和后验预测默认显示进度条，可通过 `progress=False` 关闭。
 
 ```python
-from burstqpo.bayesian import gp_likelihood, gp_fit, gp_compare, set_prior
+from burstqpo.bayesian import gp_likelihood, gp_fit, gp_compare_models, set_prior
 from burstqpo.kernels import qpo_kernels, red_noise_kernels, sum_kernels
 from burstqpo.mean_model import add_mean_models, constant_background, fred
 
