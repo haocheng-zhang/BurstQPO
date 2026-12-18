@@ -245,8 +245,8 @@ def run_nested_hypothesis_comparison(output_dir=None, problem=None):
     print("[2/2] Nested evidence 已保存：", comparison_path)
     print("H0: logZ =", logz_h0, "+/-", logzerr_h0)
     print("H1: logZ =", logz_h1, "+/-", logzerr_h1)
-    print("BF10 =", comparison.bf10, "（logBF10 =", comparison.log_bf10,
-          "+/-", comparison.log_bf10_error, ")")
+    print("BF10 =", comparison.bayes_factor("H1", "H0"),
+          "（logBF10 =", comparison.log_bayes_factor("H1", "H0"), ")")
     print("H1 frequency posterior =", nested_h1.posterior.frequency)
     print("Nested 完整数组：", nested_paths[0], "和", nested_paths[1])
     from burstqpo.visualization import plot_gp_fit

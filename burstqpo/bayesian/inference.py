@@ -89,6 +89,35 @@ class GPModelComparisonResult:
     def __getitem__(self, name):
         return self.results[name]
 
+    def save_summary(self, path):
+        """Save comparison JSON and compact evidence arrays to a directory."""
+        output_dir = Path(path)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        summary = {
+            "models": list(self.results),
+            "log_evidence": self.log_evidence,
+            "log_evidence_error": self.log_evidence_error,
+            "model_priors": self.model_priors,
+            "model_probabilities": self.model_probabilities(),
+            "log_bayes_factors": {
+                numerator: {
+                    denominator: self.log_bayes_factor(numerator, denominator)
+                    for denominator in self.results if denominator != numerator
+                }
+                for numerator in self.results
+            },
+        }
+        (output_dir / "gp_comparison.json").write_text(
+            json.dumps(summary, indent=2), encoding="utf-8"
+        )
+        np.savez_compressed(
+            output_dir / "gp_comparison.npz",
+            model_names=np.asarray(list(self.results), dtype=str),
+            log_evidence=np.asarray(list(self.log_evidence.values()), dtype=float),
+            log_evidence_error=np.asarray(list(self.log_evidence_error.values()), dtype=float),
+        )
+        return output_dir
+
 
 def _validate_backend(backend):
     backend = str(backend).lower()
@@ -255,7 +284,8 @@ def gp_compare_models(
             raise TypeError(f"model {name!r} must be a GPModelSpec or mapping")
     output_dir = _resolve_output_dir(
         output_dir,
-        tuple(f"{name}_nested.npz" for name in normalized) + ("gp_comparison.json",),
+        tuple(f"{name}_nested.npz" for name in normalized)
+        + ("gp_comparison.json", "gp_comparison.npz"),
         output_policy,
     )
     supplied_priors = ({name: 1.0 for name in normalized}
@@ -285,21 +315,5 @@ def gp_compare_models(
         output_dir=output_dir,
     )
     if output_dir is not None:
-        summary = {
-            "models": list(normalized),
-            "log_evidence": log_evidence,
-            "log_evidence_error": log_evidence_error,
-            "model_priors": supplied_priors,
-            "model_probabilities": comparison.model_probabilities(),
-            "log_bayes_factors": {
-                numerator: {
-                    denominator: comparison.log_bayes_factor(numerator, denominator)
-                    for denominator in normalized if denominator != numerator
-                }
-                for numerator in normalized
-            },
-        }
-        (output_dir / "gp_comparison.json").write_text(
-            json.dumps(summary, indent=2), encoding="utf-8"
-        )
+        comparison.save_summary(output_dir)
     return comparison

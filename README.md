@@ -110,7 +110,7 @@ python examples/z2n_tutorial.py
 
 ## GP 与 MCMC
 
-贝叶斯组件位于 `burstqpo.bayesian`，核函数单独位于 `burstqpo.kernels`。使用 `gp_fit` 拟合单个 GP，或用 `GPModelSpec` 和 `gp_compare_models` 比较任意命名模型，并用 `red_noise_kernels`、`qpo_kernels`、`sum_kernels` 构造核；`backend="celerite"` 使用 celerite2 加速，`backend="dense"` 保持矩阵实现。耗时采样和后验预测默认显示进度条，可通过 `progress=False` 关闭。
+贝叶斯组件位于 `burstqpo.bayesian`，核函数单独位于 `burstqpo.kernels`。使用 `gp_fit` 拟合单个 GP，或用 `GPModelSpec` 和 `gp_compare_models` 比较任意命名模型，并用 `red_noise_kernels`、`qpo_kernels`、`sum_kernels` 构造核；`gp_predict_component`、`plot_gp_model_comparison` 和 `plot_gp_decomposition` 可用于组件预测和通用绘图；`backend="celerite"` 使用 celerite2 加速，`backend="dense"` 保持矩阵实现。耗时采样和后验预测默认显示进度条，可通过 `progress=False` 关闭。
 
 ```python
 from burstqpo.bayesian import gp_likelihood, gp_fit, gp_compare_models, set_prior

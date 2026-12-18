@@ -1078,6 +1078,14 @@ class MCMCResult(ReferenceMixin):
             "sample_indices": np.asarray(indices, dtype=int),
         })
 
+    def gp_predict_component(self, time, counts, errors, mean_function,
+                             kernel_function, component_kernel, **kwargs):
+        """Return a posterior predictive latent GP component."""
+        return self.gp_predict_qpo(
+            time, counts, errors, mean_function, kernel_function,
+            component_kernel, **kwargs,
+        )
+
     def gp_predict(
         self,
         time,
@@ -1531,6 +1539,14 @@ class NestedResult(ReferenceMixin):
             "covariance": posterior_covariance,
             "sample_indices": np.asarray(indices, dtype=int),
         })
+
+    def gp_predict_component(self, time, counts, errors, mean_function,
+                             kernel_function, component_kernel, **kwargs):
+        """Return a posterior predictive latent GP component."""
+        return self.gp_predict_qpo(
+            time, counts, errors, mean_function, kernel_function,
+            component_kernel, **kwargs,
+        )
 
     def gp_predict(
         self,

@@ -952,6 +952,8 @@ print(comparison.model_probabilities())
 
 `models` 也可以使用包含 `prior`、`mean`（或 `mean_function`）、`kernel`（或 `kernel_function`）和 `parameter_names` 的字典。模型名称会用于结果文件名，必须是简单的文件名。`output_policy` 为 `"prompt"` 时，已有结果会询问覆盖或输入新目录，也可使用 `"overwrite"` 或 `"error"`。输出目录包含每个模型的 NPZ 和 `gp_comparison.json`。
 
+已有比较对象也可以调用 `comparison.save_summary(path)`，写出 `gp_comparison.json` 和紧凑的 `gp_comparison.npz` 摘要。
+
 ### 9.8 `set_prior(prior_specs, constraints=(), *, prior_transform=None)`
 
 ```python
@@ -1518,6 +1520,8 @@ comparison.plot_h1_corner(parameters=("log_a_qpo", "log_c_qpo", "log_f_qpo"), sa
 
 `plot_gp_fit` 支持 `estimate="map"`（默认）、`"mle"` 或 `"median"`，以及 `save_path`、`dpi`、`title`、`color`、外部 `ax` 和 `show=False`。返回值是 `(figure, axis)`；角图方法使用对应 `NestedResult.plot_corner`，返回 `(figure, axes)`。
 
+`plot_gp_model_comparison(comparison, models, *, model_names=None, estimate="map", prediction_time=None, ax=None, save_path=None, dpi=300, show=False, title="GP model comparison", colors=None)` 绘制任意命名模型的条件 GP 曲线。`models` 与 `gp_compare_models` 使用相同的 `GPModelSpec` 或模型字典。`plot_gp_decomposition(predictions, time=None, counts=None, errors=None, *, ax=None, save_path=None, dpi=300, show=False, title="GP component decomposition")` 绘制调用者提供的命名预测组件，预测值可以是 `gp_predict`/`gp_predict_component` 返回对象或包含 `time`、`mean`、`std` 的字典。预测组件的时间网格可以和观测时间不同，此时必须显式传入观测 `time`。
+
 ### 12.7 `extra_curves`
 
 所有周期图都支持：
@@ -1597,7 +1601,7 @@ print(nested.map.frequency, nested.mle.frequency)
 | `dcf(...)` | `DCFResult.load_npz(path)` | `.lag`、`.tau`、`.correlation`、`.dcf`、`.find_peaks()`、`.plot_dcf()` |
 | `z2n(...)` | `Z2nResult.load_npz(path)` | `.frequency`、`.period`、`.z2n`、`.local_pvalue`、`.global_pvalue()`、`.z_local_threshold()`、`.find_peaks()`、`.plot_z2n()` |
 | `run_mcmc(...)` / `gp_fit(...)` | `MCMCResult.load_npz(path)` | `.samples`、`.posterior`、`.map`、`.mle`、`.parameter(name)`、`.gp_predict_qpo()`、`.plot_corner()` |
-| `run_nested(...)` / `gp_compare_models(...)` 中的 nested 结果 | `NestedResult.load_npz(path)` | `.posterior_samples`、`.posterior`、`.map`、`.mle`、`.parameter(name)`、`.gp_predict_qpo()`、`.plot_corner()` |
+| `run_nested(...)` / `gp_compare_models(...)` 中的 nested 结果 | `NestedResult.load_npz(path)` | `.posterior_samples`、`.posterior`、`.map`、`.mle`、`.parameter(name)`、`.gp_predict_qpo()`、`.gp_predict_component()`、`.plot_corner()` |
 | `gp_compare_models(..., output_dir=...)` 的比较摘要 | `json.load("gp_comparison.json")`，并按模型名加载对应的 `NestedResult` NPZ | `models`、`log_evidence`、`log_evidence_error`、两两 `log_bayes_factors` 和模型概率 |
 | `calculate_significance(...)`（模拟前打印 H0 核与观测采样说明） | `SignificanceResult.load_npz(path)` | `.coordinate`、`.local_pvalue`、`.global_pvalue`、`.at(index=...)`、`.plot()` |
 | `simulate_light_curves(...)` | `LightCurveSimulationResult.load_npz(path)` | `.time`、`.values`/`.light_curves`、`.statistics`、`.sample_indices` |
@@ -1795,14 +1799,14 @@ Z2n 统计
 Gaussian process / Bayesian
   burstqpo.kernels: red_noise_kernels / qpo_kernels / sum_kernels
   red_noise_kernels / qpo_kernels / sum_kernels / gp_qpo_conditional / gp_predictive
-  gp_likelihood / gp_fit / gp_compare_models / GPModelSpec / set_prior
+  gp_likelihood / gp_fit / gp_compare_models / GPModelSpec / set_prior / save_summary
   result.gp_predict_qpo / result.gp_predict
   GP 结果使用 gp_ 前缀的拟合、比较和预测入口
   run_mcmc / run_nested / bayes_factor / calculate_log_evidence / run_nested_sampling
 模拟和显著性
   simulate_light_curves / calculate_significance
 绘图
-plot_mcmc_corner / plot_mcmc_fit / plot_gp_fit / plot_lomb_scargle(peak_label_mode="annotation"|"legend")
+plot_mcmc_corner / plot_mcmc_fit / plot_gp_fit / plot_gp_model_comparison / plot_gp_decomposition / plot_lomb_scargle(peak_label_mode="annotation"|"legend")
   plot_wwz(power_scale="auto", show_colorbar=True, show_colorbar_label=True)
   plot_jurkevich / plot_dcf / plot_z2n
 结果对象

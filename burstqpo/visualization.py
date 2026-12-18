@@ -610,6 +610,112 @@ def plot_gp_fit(result, mean_function, kernel_function, *, estimate="map",
     return _finish(figure, save_path, dpi, show), ax
 
 
+def plot_gp_model_comparison(comparison, models, *, model_names=None,
+                             estimate="map", prediction_time=None, ax=None,
+                             save_path=None, dpi=300, show=False,
+                             title="GP model comparison", colors=None):
+    """Plot conditional GP curves for any named models in a comparison."""
+    from .bayesian.gp import gp_predictive
+    names = list(comparison.results) if model_names is None else list(model_names)
+    if not names:
+        raise ValueError("model_names must contain at least one model")
+    missing = [name for name in names if name not in comparison.results or name not in models]
+    if missing:
+        raise KeyError("missing model definitions: " + ", ".join(map(str, missing)))
+    first = comparison.results[names[0]]
+    if first.time.size == 0 or first.counts.size == 0:
+        raise ValueError("comparison results must contain observations")
+    prediction_time = (np.linspace(first.time.min(), first.time.max(), 500)
+                       if prediction_time is None else np.asarray(prediction_time, dtype=float))
+    if prediction_time.ndim != 1 or not prediction_time.size:
+        raise ValueError("prediction_time must be a non-empty one-dimensional array")
+    if ax is None:
+        figure, ax = plt.subplots(figsize=(7.2, 4.6), constrained_layout=True)
+    else:
+        figure = ax.figure
+    colors = colors or {}
+    for index, name in enumerate(names):
+        spec = models[name]
+        if hasattr(spec, "mean"):
+            mean_function, kernel_function = spec.mean, spec.kernel
+        else:
+            mean_function = spec.get("mean", spec.get("mean_function"))
+            kernel_function = spec.get("kernel", spec.get("kernel_function"))
+        result = comparison.results[name]
+        mean, covariance = gp_predictive(
+            _theta_array(result, estimate), result.time, result.counts,
+            result.errors, mean_function, kernel_function, prediction_time,
+        )
+        color = colors.get(name, f"C{index}")
+        ax.plot(prediction_time, mean, color=color, label=f"{name} ({estimate})")
+        std = np.sqrt(np.maximum(np.diag(covariance), 0.0))
+        ax.fill_between(prediction_time, mean - std, mean + std, color=color, alpha=0.12)
+    ax.errorbar(first.time, first.counts, yerr=first.errors, fmt=".", color="black", label="data")
+    ax.set(xlabel="time", ylabel="value", title=title)
+    ax.legend(frameon=False)
+    ax.grid(alpha=0.18)
+    return _finish(figure, save_path, dpi, show), ax
+
+
+def plot_gp_decomposition(predictions, time=None, counts=None, errors=None, *,
+                          ax=None, save_path=None, dpi=300, show=False,
+                          title="GP component decomposition"):
+    """Plot named GP predictive components supplied by the caller."""
+    if not hasattr(predictions, "items") or not predictions:
+        raise TypeError("predictions must be a non-empty mapping")
+    first = next(iter(predictions.values()))
+    prediction_time = np.asarray(
+        first.time if hasattr(first, "time") else first["time"],
+        dtype=float,
+    )
+    if prediction_time.ndim != 1 or not prediction_time.size:
+        raise ValueError("predictions must contain a non-empty time array")
+    observation_time = None if time is None else np.asarray(time, dtype=float)
+    if counts is not None:
+        counts = np.asarray(counts, dtype=float)
+        if observation_time is None:
+            if counts.shape != prediction_time.shape:
+                raise ValueError(
+                    "time must be supplied when observations and predictions "
+                    "have different lengths"
+                )
+            observation_time = prediction_time
+        if observation_time.shape != counts.shape:
+            raise ValueError("time and counts must have the same shape")
+        if errors is not None:
+            errors = np.asarray(errors, dtype=float)
+            if errors.shape != counts.shape:
+                raise ValueError("errors and counts must have the same shape")
+    if ax is None:
+        figure, ax = plt.subplots(figsize=(7.2, 4.6), constrained_layout=True)
+    else:
+        figure = ax.figure
+    if counts is not None:
+        ax.errorbar(
+            observation_time, counts, yerr=errors,
+            fmt=".", color="black", label="data",
+        )
+    for name, prediction in predictions.items():
+        mean = np.asarray(prediction.mean if hasattr(prediction, "mean") else prediction["mean"], dtype=float)
+        if mean.shape != prediction_time.shape:
+            raise ValueError("all prediction means must match prediction time")
+        std = getattr(prediction, "std", None)
+        if std is None and isinstance(prediction, Mapping):
+            std = prediction.get("std")
+        ax.plot(prediction_time, mean, label=str(name))
+        if std is not None:
+            std = np.asarray(std, dtype=float)
+            if std.shape != prediction_time.shape:
+                raise ValueError("all prediction standard deviations must match prediction time")
+            ax.fill_between(
+                prediction_time, mean - std, mean + std, alpha=0.12,
+            )
+    ax.set(xlabel="time", ylabel="value", title=title)
+    ax.legend(frameon=False)
+    ax.grid(alpha=0.18)
+    return _finish(figure, save_path, dpi, show), ax
+
+
 def _peak_label(peak, coordinate="frequency"):
     value = peak[coordinate]
     error = peak.get(f"{coordinate}_err")

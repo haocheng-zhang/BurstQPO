@@ -40,7 +40,8 @@ from .models import (add_mean_models, background_function,
                      polynomial_background, polynomial_background_model)
 from .visualization import (plot_dcf, plot_jurkevich, plot_lomb_scargle,
                             plot_wwz, plot_z2n, plot_mcmc_corner, plot_mcmc_fit,
-                            plot_gp_fit, plot_hht)
+                            plot_gp_fit, plot_gp_model_comparison,
+                            plot_gp_decomposition, plot_hht)
 from .references import REFERENCES, Reference, cite_for, cited_by, references_for
 
 __all__ = [
@@ -58,6 +59,7 @@ __all__ = [
     "plot_hht",
     "MCMCResult", "MCMCResults", "run_mcmc",
     "plot_mcmc_corner", "plot_mcmc_fit", "plot_gp_fit",
+    "plot_gp_model_comparison", "plot_gp_decomposition",
     "LightCurveSimulationResult", "PeakSignificance", "SignificanceResult",
     "SignificanceResults",
     "simulate_light_curves", "calculate_significance",
