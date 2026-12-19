@@ -163,7 +163,8 @@ def plot_mcmc_corner(result, *, parameters=None, truths=None,
                         axis.plot(grid, density, color=color, lw=1.6)
                 center, lower, upper = vars(summaries)[selected_labels[column]]
                 axis.set_title(
-                    f"{center:.4g} {lower:.2g}/+{upper:.2g}", fontsize=9
+                    f"{selected_labels[column]} = {center:.4g} {lower:.2g}/+{upper:.2g}",
+                    fontsize=9,
                 )
             else:
                 x_values = values[:, column]
@@ -196,13 +197,9 @@ def plot_mcmc_corner(result, *, parameters=None, truths=None,
                     truth_values[row], color="tab:red",
                     linestyle="--", linewidth=1,
                 )
-            if row == count - 1:
-                axis.set_xlabel(selected_labels[column])
-            else:
+            if row != count - 1:
                 axis.tick_params(labelbottom=False)
-            if column == 0 and row > 0:
-                axis.set_ylabel(selected_labels[row])
-            elif column > 0:
+            if column > 0:
                 axis.tick_params(labelleft=False)
             axis.tick_params(
                 which="both", direction="in", top=True, right=True

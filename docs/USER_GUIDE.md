@@ -1456,7 +1456,7 @@ plot_mcmc_corner(
 | `contours` | 是否在二维投影中绘制 KDE 后验密度和 68%/95% 等高线，默认 `True`。 |
 | `save_path`、`dpi`、`show`、`figsize` | 保存、显示和画布设置。省略 figsize 时按选中参数数目自动设置，边长限制在 3 到 24。 |
 
-返回 `(figure, axes)`，其中 `axes` 是二维 `count × count` 数组。该实现不依赖第三方 `corner` 包；输入也可以是 `NestedResult`，此时绘制 nested 的等权后验样本。
+返回 `(figure, axes)`，其中 `axes` 是二维 `count × count` 数组。对角线标题按“参数名 = 中位数 下误差/上误差”显示参数名和后验摘要，底部与左侧不再重复显示参数名坐标轴标签，但保留刻度数字。该实现不依赖第三方 `corner` 包；输入也可以是 `NestedResult`，此时绘制 nested 的等权后验样本。
 
 ### 12.5 MCMC 拟合图和标准化残差
 
