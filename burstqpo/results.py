@@ -188,12 +188,49 @@ class WWZResult(ReferenceMixin):
             self.power, self.tau, self.frequency, self._c,
             use_coi=use_coi, time_bounds=bounds,
         )
-    def find_peaks(self, *, use_coi=True, **kwargs):
+    def find_peaks(
+        self, *, use_coi=True, top_n=3, min_period=0.0, prominence=None,
+        distance=1, fit_width=5,
+    ):
+        """Find WWZ peaks.
+
+        ``top_n`` limits the number of returned peaks. ``min_period`` filters
+        shorter periods, while ``prominence``, ``distance`` and ``fit_width``
+        control peak detection and local Gaussian fitting. ``use_coi`` excludes
+        power outside the cone of influence before searching.
+        """
         from .algorithms.wwz import find_wwz_peaks
-        return find_wwz_peaks(self, use_coi=use_coi, **kwargs)
-    def plot_wwz(self, **kwargs):
+        return find_wwz_peaks(
+            self, use_coi=use_coi, top_n=top_n, min_period=min_period,
+            prominence=prominence, distance=distance, fit_width=fit_width,
+        )
+    def plot_wwz(
+        self, *, ax=None, projection_ax=None, light_curve_ax=None,
+        show_coi=True, mask_coi=False, projection_use_coi=True,
+        coi_alpha=0.18, show_projection=True, show_light_curve=False,
+        show_colorbar=True, show_colorbar_label=True, save_path=None,
+        title="WWZ", cmap="Greys", power_scale="auto", figsize=(12, 7),
+        dpi=200, show=False, show_peaks=False, peak_kwargs=None,
+        extra_curves=None,
+    ):
+        """Plot the WWZ map and optional projections.
+
+        ``ax``, ``projection_ax`` and ``light_curve_ax`` accept Matplotlib
+        axes. The remaining parameters control COI display, color scaling,
+        peak labels, extra curves, output path, figure size, DPI and display.
+        """
         from .visualization import plot_wwz
-        return plot_wwz(self, **kwargs)
+        return plot_wwz(
+            self, ax=ax, projection_ax=projection_ax,
+            light_curve_ax=light_curve_ax, show_coi=show_coi, mask_coi=mask_coi,
+            projection_use_coi=projection_use_coi, coi_alpha=coi_alpha,
+            show_projection=show_projection, show_light_curve=show_light_curve,
+            show_colorbar=show_colorbar, show_colorbar_label=show_colorbar_label,
+            save_path=save_path, title=title, cmap=cmap,
+            power_scale=power_scale, figsize=figsize, dpi=dpi, show=show,
+            show_peaks=show_peaks, peak_kwargs=peak_kwargs,
+            extra_curves=extra_curves,
+        )
     @property
     def metadata(self):
         return {"time_unit": self.time_unit, "time_origin": self.time_origin,
@@ -283,10 +320,34 @@ class HHTResult(ReferenceMixin):
         """Compatibility alias for the binned Hilbert spectrum."""
         return self.hilbert_spectrum
 
-    def plot_hht(self, **kwargs):
-        """Plot the signal, IMF components, and Hilbert spectrum."""
+    def plot_hht(
+        self, *, axes=None, save_path=None, title=None, cmap="viridis",
+        figsize=(7, 5), dpi=300, show=False, imf_indices=None,
+        show_residual=False, frequency_range=None, signal_components=None,
+        component_labels=None, component_colors=None, spectrum_components=None,
+        markers=None, amplitude_max=None, spectrum_facecolor="#402ca8",
+        show_signal=False, frequency_scale=1.0, frequency_label=None,
+    ):
+        """Plot the signal, IMF components, and Hilbert spectrum.
+
+        ``axes`` supplies external Matplotlib axes. ``imf_indices``,
+        ``frequency_range`` and ``amplitude_max`` limit displayed data;
+        component, marker, color, title, output and display options customize
+        the figure.
+        """
         from .visualization import plot_hht
-        return plot_hht(self, **kwargs)
+        return plot_hht(
+            self, axes=axes, save_path=save_path, title=title, cmap=cmap,
+            figsize=figsize, dpi=dpi, show=show, imf_indices=imf_indices,
+            show_residual=show_residual, frequency_range=frequency_range,
+            signal_components=signal_components,
+            component_labels=component_labels,
+            component_colors=component_colors,
+            spectrum_components=spectrum_components, markers=markers,
+            amplitude_max=amplitude_max, spectrum_facecolor=spectrum_facecolor,
+            show_signal=show_signal, frequency_scale=frequency_scale,
+            frequency_label=frequency_label,
+        )
 
     @property
     def metadata(self):
@@ -395,12 +456,40 @@ class LombScargleResult(ReferenceMixin):
                 "frequency_step": self.frequency_step, "divide_freq_step": self.divide_freq_step,
                 "normalization": self.normalization, "fit_mean": self.fit_mean,
                 "n_observations": len(self.time)}
-    def find_peaks(self, **kwargs):
+    def find_peaks(
+        self, *, top_n=3, min_period=0.0, prominence=None, distance=1,
+        fit_width=5,
+    ):
+        """Find the strongest Lomb-Scargle peaks.
+
+        ``top_n`` and ``min_period`` limit candidates. ``prominence``,
+        ``distance`` and ``fit_width`` control detection and peak fitting.
+        """
         from .algorithms.lomb_scargle import find_lomb_scargle_peaks
-        return find_lomb_scargle_peaks(self, **kwargs)
-    def plot_lomb_scargle(self, **kwargs):
+        return find_lomb_scargle_peaks(
+            self, top_n=top_n, min_period=min_period, prominence=prominence,
+            distance=distance, fit_width=fit_width,
+        )
+    def plot_lomb_scargle(
+        self, *, ax=None, save_path=None, title=None, x_axis="frequency",
+        log_x=False, figsize=(8, 4.8), dpi=200, show=False,
+        show_peaks=False, peak_label_mode="annotation", peak_kwargs=None,
+        extra_curves=None,
+    ):
+        """Plot the Lomb-Scargle periodogram.
+
+        ``x_axis`` selects frequency or period. ``log_x`` changes the x scale;
+        ``show_peaks`` and ``peak_kwargs`` control candidate labels. ``ax``,
+        output, title, size, DPI, display and ``extra_curves`` customize the
+        figure.
+        """
         from .visualization import plot_lomb_scargle
-        return plot_lomb_scargle(self, **kwargs)
+        return plot_lomb_scargle(
+            self, ax=ax, save_path=save_path, title=title, x_axis=x_axis,
+            log_x=log_x, figsize=figsize, dpi=dpi, show=show,
+            show_peaks=show_peaks, peak_label_mode=peak_label_mode,
+            peak_kwargs=peak_kwargs, extra_curves=extra_curves,
+        )
     def save_npz(self, path):
         output = _output_path(path, ".npz")
         np.savez_compressed(output, time=self.time, values=self.values, frequency=self.frequency,
@@ -455,12 +544,38 @@ class JurkevichResult(ReferenceMixin):
                 "period_min": self.period_min, "period_max": self.period_max,
                 "period_step": self.period_step, "n_observations": self.n_observations,
                 "total_variance": self.total_variance}
-    def find_peaks(self, **kwargs):
+    def find_peaks(
+        self, *, top_n=3, min_period=0.0, prominence=None, distance=1,
+        fit_width=5,
+    ):
+        """Find candidate Jurkevich period minima.
+
+        ``top_n`` and ``min_period`` limit candidates. ``prominence``,
+        ``distance`` and ``fit_width`` control detection and peak fitting.
+        """
         from .algorithms.jurkevich import find_jurkevich_peaks
-        return find_jurkevich_peaks(self, **kwargs)
-    def plot_jurkevich(self, **kwargs):
+        return find_jurkevich_peaks(
+            self, top_n=top_n, min_period=min_period, prominence=prominence,
+            distance=distance, fit_width=fit_width,
+        )
+    def plot_jurkevich(
+        self, *, ax=None, save_path=None, title="Jurkevich", x_axis="period",
+        log_x=False, figsize=(8, 4.8), dpi=200, show=False,
+        show_peaks=False, peak_kwargs=None, extra_curves=None,
+    ):
+        """Plot the Jurkevich statistic.
+
+        ``x_axis`` selects period or frequency. ``log_x``, peak display,
+        external axes, output, title, size, DPI, display and extra curves
+        customize the figure.
+        """
         from .visualization import plot_jurkevich
-        return plot_jurkevich(self, **kwargs)
+        return plot_jurkevich(
+            self, ax=ax, save_path=save_path, title=title, x_axis=x_axis,
+            log_x=log_x, figsize=figsize, dpi=dpi, show=show,
+            show_peaks=show_peaks, peak_kwargs=peak_kwargs,
+            extra_curves=extra_curves,
+        )
     def save_npz(self, path):
         output = _output_path(path, ".npz")
         np.savez_compressed(output, time=self.time, values=self.values, period=self.period,
@@ -508,12 +623,35 @@ class DCFResult(ReferenceMixin):
         return {"delta_tau": self.delta_tau, "c": self.c, "max_tau": self.max_tau,
                 "time_unit": self.time_unit, "time_origin": self.time_origin,
                 "n_observations": self.n_observations, "sample_std": self.sample_std}
-    def find_peaks(self, **kwargs):
+    def find_peaks(
+        self, *, top_n=3, min_period=0.0, prominence=None, distance=1,
+    ):
+        """Find positive DCF correlation peaks.
+
+        ``top_n`` and ``min_period`` limit candidates. ``prominence`` and
+        ``distance`` control the peak detector.
+        """
         from .algorithms.dcf import find_dcf_peaks
-        return find_dcf_peaks(self, **kwargs)
-    def plot_dcf(self, **kwargs):
+        return find_dcf_peaks(
+            self, top_n=top_n, min_period=min_period,
+            prominence=prominence, distance=distance,
+        )
+    def plot_dcf(
+        self, *, ax=None, save_path=None, title="DCF", figsize=(8, 4.8),
+        dpi=200, show=False, show_peaks=False, peak_kwargs=None,
+        extra_curves=None,
+    ):
+        """Plot the DCF correlation and its error bars.
+
+        ``ax``, output, title, size, DPI, display, peak labels and
+        ``extra_curves`` customize the figure.
+        """
         from .visualization import plot_dcf
-        return plot_dcf(self, **kwargs)
+        return plot_dcf(
+            self, ax=ax, save_path=save_path, title=title, figsize=figsize,
+            dpi=dpi, show=show, show_peaks=show_peaks,
+            peak_kwargs=peak_kwargs, extra_curves=extra_curves,
+        )
     def save_npz(self, path):
         output = _output_path(path, ".npz")
         np.savez_compressed(output, time=self.time, values=self.values, lag=self.lag,
@@ -579,12 +717,38 @@ class Z2nResult(ReferenceMixin):
                 "time_unit": self.time_unit, "frequency_min": self.frequency_min,
                 "frequency_max": self.frequency_max, "frequency_step": self.frequency_step,
                 "n_events": self.n_events, "n_trials": self.n_trials}
-    def find_peaks(self, **kwargs):
+    def find_peaks(
+        self, *, top_n=3, min_period=0.0, prominence=None, distance=1,
+        fit_width=5,
+    ):
+        """Find candidate Z^2_n peaks.
+
+        ``top_n`` and ``min_period`` limit candidates. ``prominence``,
+        ``distance`` and ``fit_width`` control detection and peak fitting.
+        """
         from .algorithms.z2n import find_z2n_peaks
-        return find_z2n_peaks(self, **kwargs)
-    def plot_z2n(self, **kwargs):
+        return find_z2n_peaks(
+            self, top_n=top_n, min_period=min_period, prominence=prominence,
+            distance=distance, fit_width=fit_width,
+        )
+    def plot_z2n(
+        self, *, ax=None, save_path=None, title=None, x_axis="frequency",
+        log_x=False, figsize=(8, 4.8), dpi=200, show=False,
+        show_peaks=False, peak_kwargs=None, extra_curves=None,
+    ):
+        """Plot the Z^2_n periodogram.
+
+        ``x_axis`` selects frequency or period. ``log_x``, peak display,
+        external axes, output, title, size, DPI, display and extra curves
+        customize the figure.
+        """
         from .visualization import plot_z2n
-        return plot_z2n(self, **kwargs)
+        return plot_z2n(
+            self, ax=ax, save_path=save_path, title=title, x_axis=x_axis,
+            log_x=log_x, figsize=figsize, dpi=dpi, show=show,
+            show_peaks=show_peaks, peak_kwargs=peak_kwargs,
+            extra_curves=extra_curves,
+        )
     def save_npz(self, path):
         output = _output_path(path, ".npz")
         np.savez_compressed(output, event_times=self.event_times, frequency=self.frequency,
@@ -935,17 +1099,56 @@ class MCMCResult(ReferenceMixin):
             "bic": self.bic,
         })
 
-    def plot_corner(self, **kwargs):
-        """Plot one- and two-dimensional posterior projections."""
+    def plot_corner(
+        self, *, parameters=None, truths=None, bins=30, max_points=5000,
+        color="tab:blue", save_path=None, dpi=300, show=False, figsize=None,
+        contours=True,
+    ):
+        """Plot one- and two-dimensional posterior projections.
+
+        ``parameters`` selects names or indices, ``truths`` adds reference
+        values, ``bins`` sets histogram resolution, and ``max_points`` limits
+        plotted samples. ``color``, ``contours``, ``figsize``, ``dpi``,
+        ``save_path`` and ``show`` control the figure.
+        """
         from .visualization import plot_mcmc_corner
 
-        return plot_mcmc_corner(self, **kwargs)
+        return plot_mcmc_corner(
+            self, parameters=parameters, truths=truths, bins=bins,
+            max_points=max_points, color=color, save_path=save_path, dpi=dpi,
+            show=show, figsize=figsize, contours=contours,
+        )
 
-    def plot_fit(self, mean_function=None, **kwargs):
-        """Plot the fitted mean model and standardized residuals."""
+    def plot_fit(
+        self, mean_function=None, *, components="auto", estimate="map",
+        prediction_time=None, max_samples=1500, random_state=None,
+        display_offset=None, background=None, background_error=None,
+        show_background=True, ax=None, residual_ax=None, show_residual=True,
+        color="tab:blue", component_colors=None, xlabel="time",
+        ylabel="value", title=None, figsize=(8.5, 6.5), dpi=200,
+        save_path=None, show=False,
+    ):
+        """Plot the fitted mean model and standardized residuals.
+
+        ``components`` controls model component overlays and ``estimate``
+        selects ``map``, ``mle`` or ``median``. ``prediction_time``,
+        ``max_samples`` and ``random_state`` control posterior prediction;
+        background, axes, labels, colors, layout, output and display options
+        customize the figure.
+        """
         from .visualization import plot_mcmc_fit
 
-        return plot_mcmc_fit(self, mean_function, **kwargs)
+        return plot_mcmc_fit(
+            self, mean_function, components=components, estimate=estimate,
+            prediction_time=prediction_time, max_samples=max_samples,
+            random_state=random_state, display_offset=display_offset,
+            background=background, background_error=background_error,
+            show_background=show_background, ax=ax, residual_ax=residual_ax,
+            show_residual=show_residual, color=color,
+            component_colors=component_colors, xlabel=xlabel, ylabel=ylabel,
+            title=title, figsize=figsize, dpi=dpi, save_path=save_path,
+            show=show,
+        )
 
     def qpo_posterior(self, qpo_index=0) -> ResultNamespace:
         """Return physical QPO quantities for every posterior sample.
@@ -1078,12 +1281,24 @@ class MCMCResult(ReferenceMixin):
             "sample_indices": np.asarray(indices, dtype=int),
         })
 
-    def gp_predict_component(self, time, counts, errors, mean_function,
-                             kernel_function, component_kernel, **kwargs):
-        """Return a posterior predictive latent GP component."""
+    def gp_predict_component(
+        self, time, counts, errors, mean_function, kernel_function,
+        component_kernel, *, prediction_time=None, max_samples=256,
+        random_state=None, progress=True,
+    ):
+        """Return a posterior predictive latent GP component.
+
+        ``time``, ``counts`` and ``errors`` are the training arrays.
+        ``mean_function``, ``kernel_function`` and ``component_kernel`` are
+        callable model functions. ``prediction_time`` selects the output grid;
+        ``max_samples``, ``random_state`` and ``progress`` control sampling and
+        progress reporting.
+        """
         return self.gp_predict_qpo(
             time, counts, errors, mean_function, kernel_function,
-            component_kernel, **kwargs,
+            component_kernel, prediction_time=prediction_time,
+            max_samples=max_samples, random_state=random_state,
+            progress=progress,
         )
 
     def gp_predict(
@@ -1465,15 +1680,54 @@ class NestedResult(ReferenceMixin):
             raise ValueError("result metadata does not contain a QPO kernel")
         return _namespace(values)
 
-    def plot_corner(self, **kwargs):
-        """Plot marginal and pairwise projections of nested posterior samples."""
-        from .visualization import plot_mcmc_corner
-        return plot_mcmc_corner(self, **kwargs)
+    def plot_corner(
+        self, *, parameters=None, truths=None, bins=30, max_points=5000,
+        color="tab:blue", save_path=None, dpi=300, show=False, figsize=None,
+        contours=True,
+    ):
+        """Plot marginal and pairwise projections of nested posterior samples.
 
-    def plot_fit(self, mean_function=None, **kwargs):
-        """Plot the fitted mean model and standardized residuals."""
+        ``parameters`` selects names or indices, ``truths`` adds reference
+        values, ``bins`` sets histogram resolution, and ``max_points`` limits
+        plotted samples. ``color``, ``contours``, ``figsize``, ``dpi``,
+        ``save_path`` and ``show`` control the figure.
+        """
+        from .visualization import plot_mcmc_corner
+        return plot_mcmc_corner(
+            self, parameters=parameters, truths=truths, bins=bins,
+            max_points=max_points, color=color, save_path=save_path, dpi=dpi,
+            show=show, figsize=figsize, contours=contours,
+        )
+
+    def plot_fit(
+        self, mean_function=None, *, components="auto", estimate="map",
+        prediction_time=None, max_samples=1500, random_state=None,
+        display_offset=None, background=None, background_error=None,
+        show_background=True, ax=None, residual_ax=None, show_residual=True,
+        color="tab:blue", component_colors=None, xlabel="time",
+        ylabel="value", title=None, figsize=(8.5, 6.5), dpi=200,
+        save_path=None, show=False,
+    ):
+        """Plot the fitted mean model and standardized residuals.
+
+        ``components`` controls model component overlays and ``estimate``
+        selects ``map``, ``mle`` or ``median``. ``prediction_time``,
+        ``max_samples`` and ``random_state`` control posterior prediction;
+        background, axes, labels, colors, layout, output and display options
+        customize the figure.
+        """
         from .visualization import plot_mcmc_fit
-        return plot_mcmc_fit(self, mean_function, **kwargs)
+        return plot_mcmc_fit(
+            self, mean_function, components=components, estimate=estimate,
+            prediction_time=prediction_time, max_samples=max_samples,
+            random_state=random_state, display_offset=display_offset,
+            background=background, background_error=background_error,
+            show_background=show_background, ax=ax, residual_ax=residual_ax,
+            show_residual=show_residual, color=color,
+            component_colors=component_colors, xlabel=xlabel, ylabel=ylabel,
+            title=title, figsize=figsize, dpi=dpi, save_path=save_path,
+            show=show,
+        )
 
     def gp_predict_qpo(
         self,
@@ -1540,12 +1794,24 @@ class NestedResult(ReferenceMixin):
             "sample_indices": np.asarray(indices, dtype=int),
         })
 
-    def gp_predict_component(self, time, counts, errors, mean_function,
-                             kernel_function, component_kernel, **kwargs):
-        """Return a posterior predictive latent GP component."""
+    def gp_predict_component(
+        self, time, counts, errors, mean_function, kernel_function,
+        component_kernel, *, prediction_time=None, max_samples=256,
+        random_state=None, progress=True,
+    ):
+        """Return a posterior predictive latent GP component.
+
+        ``time``, ``counts`` and ``errors`` are the training arrays.
+        ``mean_function``, ``kernel_function`` and ``component_kernel`` are
+        callable model functions. ``prediction_time`` selects the output grid;
+        ``max_samples``, ``random_state`` and ``progress`` control sampling and
+        progress reporting.
+        """
         return self.gp_predict_qpo(
             time, counts, errors, mean_function, kernel_function,
-            component_kernel, **kwargs,
+            component_kernel, prediction_time=prediction_time,
+            max_samples=max_samples, random_state=random_state,
+            progress=progress,
         )
 
     def gp_predict(

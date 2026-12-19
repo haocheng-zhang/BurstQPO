@@ -398,7 +398,7 @@ plot_hht(
 
 默认返回 `(figure, spectrum_ax)`，只绘制一个深色背景的 Hilbert 时频面板。每个 IMF 的瞬时频率作为散点纵坐标，瞬时振幅作为颜色，低于该 IMF 峰值振幅 15% 的点会隐藏，以减弱 Hilbert 边缘效应。数据直接来自 `HHTResult.instantaneous_amplitude` 和 `HHTResult.instantaneous_frequency`，不会在默认绘图路径中重复计算。`title=None` 时使用 `HHT` 或 `PHHT`，标题写在谱面右上角；传入 `title=""` 可隐藏标题。`frequency_range=None` 自动覆盖当前所选 IMF 的非负瞬时频率范围；显式范围只改变显示。`frequency_scale` 在显示时乘到频率值上，`frequency_label` 设置纵轴文字。时间以秒采样时，直接使用 `frequency_scale=1.0` 和 `frequency_label="Frequency (Hz)"`。
 
-传入 `show_signal=True`，或传入 `signal_components` / `show_residual=True`，会在谱面上方增加观测曲线和 IMF 分量，此时返回 `(figure, (signal_ax, spectrum_ax))`。`imf_indices` 使用从零开始的 IMF 行号；`amplitude_max` 固定颜色条上限；`spectrum_facecolor` 设置谱面背景，默认是紫蓝色 `#402ca8`。`spectrum_components` 和 `markers` 保留给旧的合成信号对照脚本，前者会对给定曲线重新计算 Hilbert 瞬时量，不能把它当作算法结果。传入 `axes` 时可以给一个谱面轴，或按 `(signal_ax, spectrum_ax)` 给两个同一 Figure 的轴。`HHTResult.plot_hht(**kwargs)` 是同一入口的便捷方法。
+传入 `show_signal=True`，或传入 `signal_components` / `show_residual=True`，会在谱面上方增加观测曲线和 IMF 分量，此时返回 `(figure, (signal_ax, spectrum_ax))`。`imf_indices` 使用从零开始的 IMF 行号；`amplitude_max` 固定颜色条上限；`spectrum_facecolor` 设置谱面背景，默认是紫蓝色 `#402ca8`。`spectrum_components` 和 `markers` 保留给旧的合成信号对照脚本，前者会对给定曲线重新计算 Hilbert 瞬时量，不能把它当作算法结果。传入 `axes` 时可以给一个谱面轴，或按 `(signal_ax, spectrum_ax)` 给两个同一 Figure 的轴。`HHTResult.plot_hht(...)` 是同一入口的便捷方法。
 
 ### 4.6 `z2n` 和 `compute_z2n`
 
@@ -496,6 +496,8 @@ z2n_result.find_peaks(top_n=3, min_period=0.0, prominence=None,
 
 不可变 dataclass 只保证不能把 `result.frequency` 重新绑定为另一对象；NumPy 数组本身仍可能被用户原地修改。为了避免后续绘图和保存出现隐蔽差异，建议把结果数组当作只读副本，或在分析脚本中使用 `np.array(array, copy=True)`。`metadata` 是轻量字典，不包含大矩阵；需要完整复现时必须同时保存 NPZ。
 
+结果对象的 `find_peaks`、各方法的绘图以及 MCMC/Nested 的 `plot_corner`、`plot_fit` 和 `gp_predict_component` 便捷入口都使用显式参数签名。IDE 悬停时会显示每个可调参数及其默认值，参数说明与同名底层函数保持一致。
+
 ### 6.1 `WWZResult`
 
 主要字段：
@@ -521,7 +523,7 @@ z2n_result.find_peaks(top_n=3, min_period=0.0, prominence=None,
 | `result.z_projection` | `project(use_coi=True)` 的快捷属性。 |
 | `result.project(use_coi=True)` | 一维频率投影。 |
 | `result.find_peaks(...)` | 频率候选列表。 |
-| `result.plot_wwz(...)` | 绘图返回值，见第 8 节。 |
+| `result.plot_wwz(...)` | 绘图返回值，见第 12.3 节。 |
 | `result.metadata` | 不含大数组的参数字典。 |
 | `result.save_npz(path)` | 压缩 NPZ 路径。 |
 | `WWZResult.load_npz(path)` | 新的结果对象。缺少必需字段会报错。 |
@@ -1050,8 +1052,8 @@ run_mcmc(
 | `bic` | `ndim * log(n_observations) - 2 * maximum_log_likelihood`。 |
 | `parameter(name)` | 返回指定名称的一列后验；未知名称抛出 `KeyError`。 |
 | `summary()` | 返回可 JSON 序列化的均值、区间、MAP、MLE、AIC 和 BIC 字典。 |
-| `plot_corner(**kwargs)` | 调用 `plot_mcmc_corner`。 |
-| `plot_fit(mean_function=None, **kwargs)` | 绘制拟合曲线、后验区间、模型分量和标准化残差；支持从已保存模型元数据重建已知均值模型。 |
+| `plot_corner(parameters=None, truths=None, bins=30, max_points=5000, color="tab:blue", save_path=None, dpi=300, show=False, figsize=None, contours=True)` | 调用 `plot_mcmc_corner`。 |
+| `plot_fit(mean_function=None, components="auto", estimate="map", prediction_time=None, max_samples=1500, random_state=None, display_offset=None, background=None, background_error=None, show_background=True, ax=None, residual_ax=None, show_residual=True, color="tab:blue", component_colors=None, xlabel="time", ylabel="value", title=None, figsize=(8.5, 6.5), dpi=200, save_path=None, show=False)` | 绘制拟合曲线、后验区间、模型分量和标准化残差；支持从已保存模型元数据重建已知均值模型。 |
 | `metadata` | 完整可序列化元数据，包括模型、采样配置和 summary。 |
 | `save_metadata_json(path)` | 写 `.json`，返回路径。 |
 | `save_metadata_txt(path)` | 写人类可读 `.txt`，返回路径。 |
@@ -1121,6 +1123,8 @@ total = result.gp_predict(
 
 完整潜在光变的 `result.gp_predict(...)` 与它共享 `time/counts/errors`、模型函数、
 `prediction_time`、`max_samples`、`random_state` 和 `progress` 参数；预测结果同样通过属性访问。
+
+`result.gp_predict_component(time, counts, errors, mean_function, kernel_function, component_kernel, *, prediction_time=None, max_samples=256, random_state=None, progress=True)` 是相同条件预测的便捷别名。`component_kernel` 指定要提取的 GP 分量，其余参数含义与 `gp_predict_qpo` 相同。
 
 ### 9.14 `gp_predictive(...)`：单个参数点的总 GP 条件预测
 
@@ -1398,6 +1402,8 @@ plot_hht(hht_result, frequency_scale=1.0,
 
 `plot_jurkevich` 使用 `v_norm` 作为纵轴；低谷才是候选。`plot_dcf` 会画 `correlation` 和 `error`。`plot_z2n` 的纵轴是 Z² statistic。
 
+结果对象的 `plot_wwz`、`plot_lomb_scargle`、`plot_jurkevich`、`plot_dcf` 和 `plot_z2n` 便捷入口使用与下列函数相同的显式参数和默认值，因此可以直接在 IDE 中查看完整调用提示。
+
 ### 12.3 `plot_wwz`
 
 ```python
@@ -1412,7 +1418,7 @@ plot_wwz(
 )
 ```
 
-`result` 是 `WWZResult`，功率矩阵的形状为 `(len(result.tau), len(result.frequency))`。时间轴和频率轴使用结果中的时间单位及其倒数。也可以通过 `result.plot_wwz(**kwargs)` 传入这些绘图选项。
+`result` 是 `WWZResult`，功率矩阵的形状为 `(len(result.tau), len(result.frequency))`。时间轴和频率轴使用结果中的时间单位及其倒数。也可以通过 `result.plot_wwz(...)` 传入这些绘图选项。
 
 特有参数：
 
@@ -1474,7 +1480,7 @@ plot_mcmc_fit(
 )
 ```
 
-`MCMCResult.plot_fit(mean_function=None, **kwargs)` 和 `NestedResult.plot_fit(...)` 是便捷入口，返回值与底层函数相同。`mean_function(time, theta)` 应返回与 `result.counts` 同单位的一维数组。省略时，函数从 `result.model_metadata["mean_function"]` 重建已知的 FRED、ERCOD、高斯和背景模型及其求和组合；自定义模型若没有受支持的描述元数据，必须显式传入 callable。接口的外部轴约定与 `plot_wwz` 一致，主面板用 `ax`，附加残差面板用 `residual_ax`。
+`MCMCResult.plot_fit(mean_function=None, components="auto", estimate="map", prediction_time=None, max_samples=1500, random_state=None, display_offset=None, background=None, background_error=None, show_background=True, ax=None, residual_ax=None, show_residual=True, color="tab:blue", component_colors=None, xlabel="time", ylabel="value", title=None, figsize=(8.5, 6.5), dpi=200, save_path=None, show=False)` 和 `NestedResult.plot_fit(mean_function=None, components="auto", estimate="map", prediction_time=None, max_samples=1500, random_state=None, display_offset=None, background=None, background_error=None, show_background=True, ax=None, residual_ax=None, show_residual=True, color="tab:blue", component_colors=None, xlabel="time", ylabel="value", title=None, figsize=(8.5, 6.5), dpi=200, save_path=None, show=False)` 是便捷入口，返回值与底层函数相同。`mean_function(time, theta)` 应返回与 `result.counts` 同单位的一维数组。省略时，函数从 `result.model_metadata["mean_function"]` 重建已知的 FRED、ERCOD、高斯和背景模型及其求和组合；自定义模型若没有受支持的描述元数据，必须显式传入 callable。接口的外部轴约定与 `plot_wwz` 一致，主面板用 `ax`，附加残差面板用 `residual_ax`。
 
 | 参数 | 用途 |
 | --- | --- |
@@ -1809,6 +1815,8 @@ Gaussian process / Bayesian
 plot_mcmc_corner / plot_mcmc_fit / plot_gp_fit / plot_gp_model_comparison / plot_gp_decomposition / plot_lomb_scargle(peak_label_mode="annotation"|"legend")
   plot_wwz(power_scale="auto", show_colorbar=True, show_colorbar_label=True)
   plot_jurkevich / plot_dcf / plot_z2n
+  result.find_peaks(...) / result.plot_*(...)
+  MCMCResult.plot_corner(...) / plot_fit(...) / gp_predict_component(...)
 结果对象
   WWZResult / HHTResult / LombScargleResult / JurkevichResult / DCFResult
   Z2nResult / MCMCResult / NestedResult / NestedResults / GPModelComparisonResult / LightCurveSimulationResult
@@ -2420,6 +2428,8 @@ posterior.save_npz("out/two_gaussians.npz")
 6. 增加行为测试，并运行 uv run python -m pytest -q；至少确认 tests/test_documentation.py 通过。
 
 ### 20.2 源码到文档章节映射
+
+`burstqpo/results.py` 中结果对象的便捷调用入口也在第 6、9、12 节维护了显式参数签名和参数说明。
 
 | 源码位置 | 公开能力 | 主文档章节 |
 | --- | --- | --- |
