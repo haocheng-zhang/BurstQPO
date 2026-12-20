@@ -1524,9 +1524,9 @@ comparison.plot_h0_corner(parameters=("background", "log_a_red", "log_c_red"), s
 comparison.plot_h1_corner(parameters=("log_a_qpo", "log_c_qpo", "log_f_qpo"), save_path="figures/h1_corner.png")
 ```
 
-`plot_gp_fit` 支持 `estimate="map"`（默认）、`"mle"` 或 `"median"`，以及 `save_path`、`dpi`、`title`、`color`、外部 `ax` 和 `show=False`。返回值是 `(figure, axis)`；角图方法使用对应 `NestedResult.plot_corner`，返回 `(figure, axes)`。
+`plot_gp_fit` 支持 `estimate="map"`（默认）、`"mle"` 或 `"median"`，以及 `save_path`、`dpi`、`title`、`color`、外部 `ax` 和 `show=False`。返回值是 `(figure, axis)`；角图方法使用对应 `NestedResult.plot_corner`，返回 `(figure, axes)`。观测数据按输入 `result.time` 作为 bin 中心绘制为 `steps-mid` 阶梯线，测量误差仍以 bin 中心的竖直误差棒显示，因此图中的水平段表示相邻 bin 之间的分箱值，不代表 GP 的连续预测。
 
-`plot_gp_model_comparison(comparison, models, *, model_names=None, estimate="map", prediction_time=None, ax=None, save_path=None, dpi=300, show=False, title="GP model comparison", colors=None)` 绘制任意命名模型的条件 GP 曲线。`models` 与 `gp_compare_models` 使用相同的 `GPModelSpec` 或模型字典。`plot_gp_decomposition(predictions, time=None, counts=None, errors=None, *, ax=None, save_path=None, dpi=300, show=False, title="GP component decomposition")` 绘制调用者提供的命名预测组件，预测值可以是 `gp_predict`/`gp_predict_component` 返回对象或包含 `time`、`mean`、`std` 的字典。预测组件的时间网格可以和观测时间不同，此时必须显式传入观测 `time`。
+`plot_gp_model_comparison(comparison, models, *, model_names=None, estimate="map", prediction_time=None, ax=None, save_path=None, dpi=300, show=False, title="GP model comparison", colors=None)` 绘制任意命名模型的条件 GP 曲线。`models` 与 `gp_compare_models` 使用相同的 `GPModelSpec` 或模型字典。图中的观测数据也使用 `steps-mid` 阶梯线和 bin 中心误差棒。`plot_gp_decomposition(predictions, time=None, counts=None, errors=None, *, ax=None, save_path=None, dpi=300, show=False, title="GP component decomposition")` 绘制调用者提供的命名预测组件，预测值可以是 `gp_predict`/`gp_predict_component` 返回对象或包含 `time`、`mean`、`std` 的字典。传入观测数据时同样使用 `steps-mid` 阶梯线；只有提供 `errors` 才绘制误差棒。预测组件的时间网格可以和观测时间不同，此时必须显式传入观测 `time`。
 
 ### 12.7 `extra_curves`
 

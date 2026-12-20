@@ -575,7 +575,12 @@ def plot_mcmc_fit(result, mean_function=None, *, components="auto",
 def plot_gp_fit(result, mean_function, kernel_function, *, estimate="map",
                 ax=None, save_path=None, dpi=300, show=False, title=None,
                 color="tab:blue"):
-    """Plot observed data and one GP model conditional mean with 1-sigma band."""
+    """Plot binned observations and one GP conditional mean with a 1-sigma band.
+
+    The observations are drawn as a ``steps-mid`` curve, which treats each
+    input time as the centre of a bin.  Their measurement errors remain as
+    vertical error bars at the bin centres.
+    """
     from .bayesian.gp import gp_predictive
 
     if result.time.size == 0 or result.counts.size == 0:
@@ -591,9 +596,10 @@ def plot_gp_fit(result, mean_function, kernel_function, *, estimate="map",
         figure, ax = plt.subplots(figsize=(7.2, 4.6), constrained_layout=True)
     else:
         figure = ax.figure
-    ax.errorbar(result.time, result.counts, yerr=result.errors, fmt="o",
-                ms=3.2, mec="white", mew=.35, color="0.18", alpha=.82,
-                elinewidth=.7, capsize=0, label="Observed")
+    ax.step(result.time, result.counts, where="mid", color="0.18", lw=1.0,
+            alpha=.82, label="Observed", zorder=3)
+    ax.errorbar(result.time, result.counts, yerr=result.errors, fmt="none",
+                ecolor="0.18", alpha=.45, elinewidth=.7, capsize=0, zorder=2)
     ax.plot(prediction_time, mean, color=color, lw=1.8,
             label=f"GP ({estimate.upper()})")
     ax.fill_between(prediction_time, mean - std, mean + std,
@@ -647,7 +653,10 @@ def plot_gp_model_comparison(comparison, models, *, model_names=None,
         ax.plot(prediction_time, mean, color=color, label=f"{name} ({estimate})")
         std = np.sqrt(np.maximum(np.diag(covariance), 0.0))
         ax.fill_between(prediction_time, mean - std, mean + std, color=color, alpha=0.12)
-    ax.errorbar(first.time, first.counts, yerr=first.errors, fmt=".", color="black", label="data")
+    ax.step(first.time, first.counts, where="mid", color="black", lw=1.0,
+            label="data", zorder=3)
+    ax.errorbar(first.time, first.counts, yerr=first.errors, fmt="none",
+                ecolor="black", alpha=.45, elinewidth=.7, capsize=0, zorder=2)
     ax.set(xlabel="time", ylabel="value", title=title)
     ax.legend(frameon=False)
     ax.grid(alpha=0.18)
@@ -688,10 +697,13 @@ def plot_gp_decomposition(predictions, time=None, counts=None, errors=None, *,
     else:
         figure = ax.figure
     if counts is not None:
-        ax.errorbar(
-            observation_time, counts, yerr=errors,
-            fmt=".", color="black", label="data",
-        )
+        ax.step(observation_time, counts, where="mid", color="black", lw=1.0,
+                label="data", zorder=3)
+        if errors is not None:
+            ax.errorbar(
+                observation_time, counts, yerr=errors, fmt="none",
+                ecolor="black", alpha=.45, elinewidth=.7, capsize=0, zorder=2,
+            )
     for name, prediction in predictions.items():
         mean = np.asarray(prediction.mean if hasattr(prediction, "mean") else prediction["mean"], dtype=float)
         if mean.shape != prediction_time.shape:
